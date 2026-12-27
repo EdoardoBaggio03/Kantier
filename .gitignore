@@ -10,6 +10,7 @@ src-tauri/target/
 docs/foto-cantiere/
 docs/progetti/
 docs/_tmp/
+docs/custom-models/
 scripts/pdf-import/
 STATE.md
 

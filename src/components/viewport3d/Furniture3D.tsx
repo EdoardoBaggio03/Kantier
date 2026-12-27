@@ -10,7 +10,11 @@ import { useUiStore } from '@/store/useUiStore';
 import { CM_TO_M, toWorld3D } from '@/engine/wallExtrusion';
 import { detectFurnitureClashes } from '@/engine/mepRouting';
 import { resolveCanonicalPresetKey } from '@/data/furnitureCatalog';
+import { getBundledModelForFurniture } from '@/data/bundledModels';
 import { loadGlbAssetUrl } from '@/services/assetStore';
+import { getCustomModelUrl, releaseUnusedUrls } from '@/services/customModelStore';
+import { GlbFurnitureModel } from '@/components/viewport3d/furniture/GlbFurnitureModel';
+import { OrganicFurniture3D } from '@/components/viewport3d/furniture/OrganicFurniture3D';
 import type { FloorLevel, FurnitureItem } from '@/types/project';
 
 const PBR_TEXTURE_KEYS = [
@@ -1323,12 +1327,122 @@ function ParametricFurnitureContent({
   );
 }
 
+/**
+ * Realistic-mode hybrid furniture renderer:
+ * Precedence: 1) User local IndexedDB custom `.glb` -> 2) Bundled CC0 Poly Haven `.glb`
+ * -> 3) Sculpted Organic Natural procedural model.
+ * Always falls back cleanly to the Organic Natural procedural model while loading or on error.
+ */
+function RealisticFurnitureContent({
+  item,
+  opacity,
+  selected,
+  clashing,
+}: {
+  item: FurnitureItem;
+  opacity: number;
+  selected: boolean;
+  clashing: boolean;
+}) {
+  const invalidate = useThree((s) => s.invalidate);
+  const wM = Math.max(0.05, item.dimensions.w * CM_TO_M);
+  const hM = Math.max(0.05, item.dimensions.h * CM_TO_M);
+  const dM = Math.max(0.05, item.dimensions.d * CM_TO_M);
+  const preset = resolveCanonicalPresetKey(item.presetKey);
+
+  const [customUrl, setCustomUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!item.customModelId) {
+      setCustomUrl(null);
+      return;
+    }
+    getCustomModelUrl(item.customModelId).then((url) => {
+      if (cancelled) return;
+      setCustomUrl(url);
+      invalidate();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.customModelId, invalidate]);
+
+  const outerBox = useMemo(() => new THREE.BoxGeometry(wM, hM, dM), [wM, hM, dM]);
+  const outerEdges = useMemo(() => new THREE.EdgesGeometry(outerBox, 15), [outerBox]);
+  useEffect(() => () => outerBox.dispose(), [outerBox]);
+  useEffect(() => () => outerEdges.dispose(), [outerEdges]);
+
+  const highlightOverlay =
+    selected || clashing ? (
+      <lineSegments geometry={outerEdges} position={[0, hM / 2, 0]}>
+        <lineBasicMaterial color={clashing ? '#DC2626' : '#0284C7'} />
+      </lineSegments>
+    ) : null;
+
+  const organicFallback = (
+    <group>
+      <OrganicFurniture3D
+        preset={preset}
+        wM={wM}
+        dM={dM}
+        hM={hM}
+        color={item.color}
+        opacity={opacity}
+        selected={selected}
+      />
+      {highlightOverlay}
+    </group>
+  );
+
+  // 1. User custom .glb from local IndexedDB
+  if (item.customModelId && customUrl) {
+    return (
+      <GlbFurnitureModel
+        cacheKey={`custom:${item.customModelId}`}
+        url={customUrl}
+        targetW={wM}
+        targetD={dM}
+        targetH={hM}
+        rotationYDeg={item.customModelRotationY ?? 0}
+        scaleMultiplier={item.customModelScale ?? 1}
+        opacity={opacity}
+        fallback={organicFallback}
+        highlightOverlay={highlightOverlay}
+      />
+    );
+  }
+
+  // 2. Bundled CC0 Poly Haven hero .glb
+  const bundled = getBundledModelForFurniture(preset, item.dimensions);
+  if (bundled) {
+    return (
+      <GlbFurnitureModel
+        cacheKey={`bundled:${bundled.url}`}
+        url={bundled.url}
+        targetW={wM}
+        targetD={dM}
+        targetH={hM}
+        rotationYDeg={bundled.rotationYDeg + (item.customModelRotationY ?? 0)}
+        scaleMultiplier={bundled.scaleHint * (item.customModelScale ?? 1)}
+        opacity={opacity}
+        fallback={organicFallback}
+        highlightOverlay={highlightOverlay}
+      />
+    );
+  }
+
+  // 3. Sculpted Organic Natural procedural model
+  return organicFallback;
+}
+
 function SingleFurnitureItem3D({
   item,
   floorId,
   selected,
   clashing,
   layerOpacity,
+  renderRealistic,
   transformMode,
   orbitRef,
   onSelect,
@@ -1338,6 +1452,7 @@ function SingleFurnitureItem3D({
   selected: boolean;
   clashing: boolean;
   layerOpacity: number;
+  renderRealistic: boolean;
   transformMode: 'translate' | 'rotate';
   orbitRef: RefObject<ComponentRef<typeof OrbitControls>>;
   onSelect: () => void;
@@ -1384,8 +1499,15 @@ function SingleFurnitureItem3D({
           onSelect();
         }}
       >
-        {item.mode === 'glb' ? (
+        {item.mode === 'glb' && !item.customModelId ? (
           <GlbFurnitureContent
+            item={item}
+            opacity={layerOpacity}
+            selected={selected}
+            clashing={clashing}
+          />
+        ) : renderRealistic ? (
+          <RealisticFurnitureContent
             item={item}
             opacity={layerOpacity}
             selected={selected}
@@ -1435,13 +1557,27 @@ export function Furniture3D({
   orbitRef: RefObject<ComponentRef<typeof OrbitControls>>;
 }) {
   const furnitureLayer = useProjectStore((s) => s.project.layers.furniture);
+  const allFloors = useProjectStore((s) => s.project.floors);
   const selection = useUiStore((s) => s.selection);
   const setSelection = useUiStore((s) => s.setSelection);
   const setActiveFloorId = useUiStore((s) => s.setActiveFloorId);
   const transformMode3D = useUiStore((s) => s.transformMode3D);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const renderMode3D = useUiStore((s) => s.renderMode3D);
+  const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
   const walkMode3D = useUiStore((s) => s.walkMode3D);
+
+  // Release any ObjectURLs for custom .glb models no longer referenced in the project
+  useEffect(() => {
+    if (!isActiveFloor) return;
+    const activeIds: string[] = [];
+    for (const fl of allFloors) {
+      for (const it of fl.furniture) {
+        if (it.customModelId) activeIds.push(it.customModelId);
+      }
+    }
+    releaseUnusedUrls(activeIds);
+  }, [allFloors, isActiveFloor]);
 
   const clashingIds = useMemo(() => {
     if (!checkFurnitureClashes || renderMode3D || floor.furniture.length === 0) {
@@ -1467,6 +1603,7 @@ export function Furniture3D({
           }
           clashing={clashingIds.has(item.id)}
           layerOpacity={furnitureLayer.opacity}
+          renderRealistic={renderRealistic}
           transformMode={transformMode3D}
           orbitRef={orbitRef}
           onSelect={() => {

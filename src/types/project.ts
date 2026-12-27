@@ -227,9 +227,16 @@ export interface FurnitureItem {
   rotation: { x: number; y: number; z: number };
   color: string;
   glbPath?: string;
-  /** Local IndexedDB asset key for offline .glb/.gltf binary storage */
+  /** Local IndexedDB asset key for legacy standalone .glb/.gltf binary storage */
   glbAssetId?: string;
   glbFileName?: string;
+  /** Optional custom user-imported .glb model stored locally in IndexedDB (kantier_custom_models) */
+  customModelId?: string;
+  customModelName?: string;
+  /** Extra Y-axis alignment rotation in degrees (0 | 90 | 180 | 270) */
+  customModelRotationY?: number;
+  /** Fine uniform scale multiplier (0.5 - 1.5, default 1) */
+  customModelScale?: number;
 }
 
 export type PriceUnit = 'm' | 'pz' | 'mq';

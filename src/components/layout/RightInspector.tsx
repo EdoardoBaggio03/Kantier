@@ -18,12 +18,20 @@ import {
   Flame,
   Merge,
   AlertTriangle,
+  Box,
+  Upload,
+  RotateCcw,
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { exportWallElevationPng } from '@/services/elevationExport';
 import { measureGlbDimensionsCm, triggerGlbPicker } from '@/services/fileIO';
 import { saveGlbAsset } from '@/services/assetStore';
+import {
+  hasCustomModel,
+  saveCustomModel,
+} from '@/services/customModelStore';
+import { evictGlbTemplate } from '@/components/viewport3d/furniture/GlbFurnitureModel';
 import {
   generateElectricalAutoRoutes,
   type AutoRouteProfile,
@@ -158,7 +166,10 @@ export function RightInspector() {
   const highlightWallChases = useUiStore((s) => s.highlightWallChases);
   const setHighlightWallChases = useUiStore((s) => s.setHighlightWallChases);
   const notify = useUiStore((s) => s.notify);
+  const triggerInvalidate3D = useUiStore((s) => s.triggerInvalidate3D);
   const [catalogExpanded, setCatalogExpanded] = useState(false);
+  const [customModelMissing, setCustomModelMissing] = useState(false);
+  const [importingCustomGlb, setImportingCustomGlb] = useState(false);
 
   // Room merge state (reset when selected room changes)
   const [mergeTargetRoomId, setMergeTargetRoomId] = useState<string>('');
@@ -319,6 +330,75 @@ export function RightInspector() {
     selection?.kind === 'furniture'
       ? activeFloor.furniture.find((f) => f.id === selection.id) ?? null
       : null;
+
+  const selectedCustomModelId = selectedFurniture?.customModelId;
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedCustomModelId) {
+      setCustomModelMissing(false);
+      return;
+    }
+    hasCustomModel(selectedCustomModelId).then((exists) => {
+      if (!cancelled) setCustomModelMissing(!exists);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCustomModelId]);
+
+  const handleImportCustomModelForSelected = () => {
+    if (!selectedFurniture || importingCustomGlb) return;
+    const furnitureId = selectedFurniture.id;
+    const prevId = selectedFurniture.customModelId;
+    const existingRot = selectedFurniture.customModelRotationY ?? 0;
+    const existingScale = selectedFurniture.customModelScale ?? 1;
+
+    triggerGlbPicker((file) => {
+      setImportingCustomGlb(true);
+      void (async () => {
+        try {
+          const meta = await saveCustomModel(file);
+          updateFurniture(furnitureId, {
+            customModelId: meta.id,
+            customModelName: meta.name,
+            customModelRotationY: existingRot,
+            customModelScale: existingScale,
+          });
+          if (prevId && prevId !== meta.id) {
+            evictGlbTemplate(`custom:${prevId}`);
+          }
+          setCustomModelMissing(false);
+          triggerInvalidate3D();
+          const mb = (meta.sizeBytes / (1024 * 1024)).toFixed(2);
+          notify(`Modello 3D locale "${meta.name}" (${mb} MB) collegato in modalità Realistico.`);
+        } catch (err) {
+          notify(
+            err instanceof Error ? err.message : 'Errore durante l’importazione del modello .glb.',
+            'error',
+          );
+        } finally {
+          setImportingCustomGlb(false);
+        }
+      })();
+    });
+  };
+
+  const handleResetCustomModelForSelected = () => {
+    if (!selectedFurniture) return;
+    const prevId = selectedFurniture.customModelId;
+    updateFurniture(selectedFurniture.id, {
+      customModelId: undefined,
+      customModelName: undefined,
+      customModelRotationY: undefined,
+      customModelScale: undefined,
+    });
+    if (prevId) {
+      evictGlbTemplate(`custom:${prevId}`);
+    }
+    setCustomModelMissing(false);
+    triggerInvalidate3D();
+    notify('Ripristinato modello 3D predefinito.');
+  };
 
   const hasSelectedElement = Boolean(
     selectedWall ||
@@ -1643,6 +1723,125 @@ export function RightInspector() {
                 className="h-6 w-12 cursor-pointer rounded-sm border border-canvas-border bg-canvas-surface"
               />
             </label>
+
+            {/* Custom Local .glb 3D Model Override (IndexedDB-only, never inside .kantier.json) */}
+            <div className="space-y-2 rounded-sm border border-canvas-border bg-canvas-bg/70 p-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-primary">
+                <Box className="h-3.5 w-3.5 text-ink-secondary" />
+                <span>Modello 3D personalizzato</span>
+              </div>
+
+              {selectedFurniture.customModelId ? (
+                <div className="space-y-2">
+                  <div
+                    className="truncate rounded-sm border border-canvas-border bg-canvas-surface px-2 py-1 font-mono text-[10px] text-ink-primary"
+                    title={selectedFurniture.customModelName ?? selectedFurniture.customModelId}
+                  >
+                    {selectedFurniture.customModelName ?? selectedFurniture.customModelId}
+                  </div>
+
+                  {customModelMissing && (
+                    <div className="flex items-start gap-1.5 rounded-sm border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10px] leading-snug text-amber-800">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Modello locale non trovato su questo PC (usato fallback predefinito).
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Quick Y-axis alignment rotation: 0 | 90 | 180 | 270 */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-medium text-ink-secondary">
+                      Orientamento modello
+                    </span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[0, 90, 180, 270].map((deg) => {
+                        const active = (selectedFurniture.customModelRotationY ?? 0) === deg;
+                        return (
+                          <button
+                            key={deg}
+                            type="button"
+                            onClick={() => {
+                              updateFurniture(selectedFurniture.id, {
+                                customModelRotationY: deg,
+                              });
+                              triggerInvalidate3D();
+                            }}
+                            className={`rounded-sm border py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                              active
+                                ? 'border-ink-primary bg-ink-primary text-white'
+                                : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:text-ink-primary'
+                            }`}
+                          >
+                            {deg}°
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Fine scale slider: 50% - 150% */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-ink-secondary">
+                      <span>Scala fine</span>
+                      <span className="font-mono font-semibold text-ink-primary tabular-nums">
+                        {Math.round((selectedFurniture.customModelScale ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={1.5}
+                      step={0.05}
+                      value={selectedFurniture.customModelScale ?? 1}
+                      onChange={(e) => {
+                        updateFurniture(selectedFurniture.id, {
+                          customModelScale: Number(e.target.value),
+                        });
+                        triggerInvalidate3D();
+                      }}
+                      aria-label="Scala fine modello 3D"
+                      className="w-full accent-ink-primary"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={importingCustomGlb}
+                      onClick={() => void handleImportCustomModelForSelected()}
+                      className="flex items-center justify-center gap-1 rounded-sm border border-canvas-borderStrong bg-canvas-surface px-2 py-1 text-[10px] font-medium text-ink-primary hover:bg-canvas-panel disabled:opacity-50"
+                    >
+                      <Upload className="h-3 w-3" />
+                      <span>{customModelMissing ? 'Ricarica .glb' : 'Sostituisci'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetCustomModelForSelected}
+                      className="flex items-center justify-center gap-1 rounded-sm border border-canvas-border bg-canvas-surface px-2 py-1 text-[10px] font-medium text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{customModelMissing ? 'Scollega' : 'Ripristina'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={importingCustomGlb}
+                    onClick={() => void handleImportCustomModelForSelected()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-surface px-2 py-1.5 text-[11px] font-medium text-ink-primary hover:bg-canvas-panel disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{importingCustomGlb ? 'Importazione...' : 'Importa modello .glb'}</span>
+                  </button>
+                  <p className="text-[10px] leading-snug text-ink-muted">
+                    Salvato solo sul tuo PC in locale, visibile in modalità Realistico (max 35 MB).
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

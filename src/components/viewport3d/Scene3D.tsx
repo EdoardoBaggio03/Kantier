@@ -40,6 +40,9 @@ import {
   getInteractiveDoorLabel,
 } from '@/engine/wallExtrusion';
 import { clearPbrTextureCache, getPbrMaterialSpec } from '@/engine/pbrMaterials';
+import { clearGlbTemplateCache } from '@/components/viewport3d/furniture/GlbFurnitureModel';
+import { disposeOrganicMaterials } from '@/components/viewport3d/furniture/organicMaterials';
+import { releaseAllCustomModelUrls } from '@/services/customModelStore';
 import {
   buildRenderSnapshotFileName,
   isTauriRuntime,
@@ -797,10 +800,13 @@ function ArchitecturalSceneContent({
     return map;
   }, [floors]);
 
-  // Clear procedural PBR CanvasTexture cache whenever the WebGL Canvas unmounts (2D/tab switch or context swap)
+  // Clear procedural PBR textures, Organic Natural materials & GLB template/ObjectURL caches on unmount
   useEffect(() => {
     return () => {
       clearPbrTextureCache();
+      disposeOrganicMaterials();
+      clearGlbTemplateCache();
+      releaseAllCustomModelUrls();
     };
   }, []);
 
