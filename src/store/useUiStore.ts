@@ -1,0 +1,391 @@
+import { create } from 'zustand';
+import type { Point2D } from '@/types/project';
+import type { ProjectConfigSummary } from '@/services/configStore';
+import { getSavedActiveConfigId } from '@/services/configStore';
+import type {
+  AppModuleTab,
+  DraftToolSettings,
+  EditorTool,
+  RenderQuality3D,
+  RoofMode3D,
+  SelectionTarget,
+  SnapKind,
+  SnapSettings,
+  ViewMode,
+} from '@/types/tools';
+
+export interface CalibrationSegment {
+  start: Point2D;
+  end: Point2D;
+  distanceCm: number;
+}
+
+export interface UiStore {
+  activeTool: EditorTool;
+  viewMode: ViewMode;
+  activeTab: AppModuleTab;
+  activeFloorId: string;
+  selection: SelectionTarget | null;
+
+  snap: SnapSettings;
+  draft: DraftToolSettings;
+
+  // Live 2D viewport feedback
+  cursorWorldCm: Point2D | null;
+  activeSnapKind: SnapKind;
+  zoomPercent: number;
+  resetViewCounter: number;
+  showGhostFloor2D: boolean;
+
+  // 2-point floorplan calibration modal state
+  pendingCalibration: CalibrationSegment | null;
+
+  // 3D X-Ray & viewport state
+  xrayEnabled: boolean;
+  xrayOpacity: number;
+  xrayWireframe: boolean;
+  showFloorplan3D: boolean;
+  showAllFloors3D: boolean;
+  transformMode3D: 'translate' | 'rotate';
+  checkFurnitureClashes: boolean;
+  showMepLabels3D: boolean;
+  highlightWallChases: boolean;
+  showRadiant3D: boolean;
+  renderQuality3D: RenderQuality3D;
+  roofMode3D: RoofMode3D;
+  renderMode3D: boolean;
+  renderSunTimeHours: number;
+  renderIndoorLights: boolean;
+  preRenderSnapshot: {
+    roofMode3D: RoofMode3D;
+    xrayEnabled: boolean;
+    highlightWallChases: boolean;
+    showRadiant3D: boolean;
+    showFloorplan3D: boolean;
+    showAllFloors3D: boolean;
+    showMepLabels3D: boolean;
+  } | null;
+  walkMode3D: boolean;
+  preWalkSnapshot: { showAllFloors3D: boolean; xrayEnabled: boolean } | null;
+  openDoorIds: Record<string, boolean>;
+  hoveredDoorId: string | null;
+  shortcutsModalOpen: boolean;
+  resetCamera3DCounter: number;
+  invalidate3DCounter: number;
+
+  // Configuration / Variant Manager state
+  configurations: ProjectConfigSummary[];
+  activeConfigId: string;
+  lastSavedProjectUpdatedAt: string | null;
+
+  // Status banner notification
+  notification: { text: string; tone: 'info' | 'warn' | 'error' } | null;
+
+  setActiveTool: (tool: EditorTool) => void;
+  setViewMode: (mode: ViewMode) => void;
+  setActiveTab: (tab: AppModuleTab) => void;
+  setActiveFloorId: (floorId: string) => void;
+  setSelection: (selection: SelectionTarget | null) => void;
+
+  updateSnap: (patch: Partial<SnapSettings>) => void;
+  updateDraft: (patch: Partial<DraftToolSettings>) => void;
+
+  setCursorFeedback: (point: Point2D | null, snapKind: SnapKind) => void;
+  setZoomPercent: (zoomPercent: number) => void;
+  triggerResetView: () => void;
+  setShowGhostFloor2D: (show: boolean) => void;
+
+  setPendingCalibration: (seg: CalibrationSegment | null) => void;
+
+  setXrayEnabled: (enabled: boolean) => void;
+  setXrayOpacity: (opacity: number) => void;
+  setXrayWireframe: (wireframe: boolean) => void;
+  setShowFloorplan3D: (show: boolean) => void;
+  setShowAllFloors3D: (show: boolean) => void;
+  setTransformMode3D: (mode: 'translate' | 'rotate') => void;
+  setCheckFurnitureClashes: (enabled: boolean) => void;
+  setShowMepLabels3D: (show: boolean) => void;
+  setHighlightWallChases: (highlight: boolean) => void;
+  setShowRadiant3D: (show: boolean) => void;
+  setRenderQuality3D: (quality: RenderQuality3D) => void;
+  setRoofMode3D: (mode: RoofMode3D) => void;
+  setRenderMode3D: (enabled: boolean) => void;
+  setRenderSunTimeHours: (hours: number) => void;
+  setRenderIndoorLights: (enabled: boolean) => void;
+  enterWalkMode3D: () => void;
+  exitWalkMode3D: () => void;
+  toggleWalkDoor: (openingId: string) => void;
+  setHoveredDoorId: (id: string | null) => void;
+  resetWalkDoors: () => void;
+  setShortcutsModalOpen: (open: boolean) => void;
+  triggerResetCamera3D: () => void;
+  triggerInvalidate3D: () => void;
+
+  setConfigurations: (configs: ProjectConfigSummary[]) => void;
+  setActiveConfigId: (id: string) => void;
+  setLastSavedProjectUpdatedAt: (ts: string | null) => void;
+
+  notify: (text: string, tone?: 'info' | 'warn' | 'error') => void;
+  clearNotification: () => void;
+}
+
+let notifyTimer: number | null = null;
+
+export const useUiStore = create<UiStore>((set) => ({
+  activeTool: 'select',
+  viewMode: 'split',
+  activeTab: 'project',
+  activeFloorId: 'floor_pt',
+  selection: null,
+
+  snap: {
+    enabled: true,
+    grid: true,
+    gridSizeCm: 10,
+    ortho: true,
+    endpoints: true,
+    midpoints: true,
+  },
+
+  draft: {
+    wallType: 'load_bearing',
+    wallThicknessCm: 30,
+    wallHeightCm: 270,
+    openingType: 'door',
+    openingWidthCm: 80,
+    openingHeightCm: 210,
+    openingSillCm: 0,
+    roomType: 'living',
+    roomCeilingCm: 270,
+    mepNodeLayer: 'electrical',
+    mepNodeSubtype: 'socket_503',
+    mepNodeZCm: 30,
+    mepNodeCircuit: 'P1 Prese',
+    mepRouteMode: 'node_to_node',
+    mepRouteProfile: 'floor',
+    mepRouteLayer: 'electrical',
+    mepRouteMaterial: 'corrugated_pvc_20',
+    mepRouteDiameterMm: 20,
+    mepRouteZCm: 5,
+    mepRouteCircuit: 'P1 Prese',
+    furniturePresetKey: 'sofa_linear',
+    furnitureVariantIndex: 1,
+    furnitureWidthCm: 210,
+    furnitureDepthCm: 95,
+    furnitureHeightCm: 82,
+    furnitureZCm: 0,
+  },
+
+  cursorWorldCm: null,
+  activeSnapKind: 'none',
+  zoomPercent: 100,
+  resetViewCounter: 0,
+  showGhostFloor2D: false,
+
+  pendingCalibration: null,
+
+  xrayEnabled: false,
+  xrayOpacity: 0.25,
+  xrayWireframe: false,
+  showFloorplan3D: true,
+  showAllFloors3D: true,
+  transformMode3D: 'translate',
+  checkFurnitureClashes: true,
+  showMepLabels3D: true,
+  highlightWallChases: false,
+  showRadiant3D: false,
+  renderQuality3D: 'normal',
+  roofMode3D: 'auto',
+  renderMode3D: false,
+  renderSunTimeHours: 15.5,
+  renderIndoorLights: true,
+  preRenderSnapshot: null,
+  walkMode3D: false,
+  preWalkSnapshot: null,
+  openDoorIds: {},
+  hoveredDoorId: null,
+  shortcutsModalOpen: false,
+  resetCamera3DCounter: 0,
+  invalidate3DCounter: 0,
+
+  configurations: [],
+  activeConfigId: getSavedActiveConfigId(),
+  lastSavedProjectUpdatedAt: null,
+
+  notification: null,
+
+  setActiveTool: (tool) =>
+    set((state) => {
+      // Automatically synchronize opening draft presets when switching between door and window tools
+      if (tool === 'door') {
+        return {
+          activeTool: tool,
+          draft: {
+            ...state.draft,
+            openingType: 'door',
+            openingWidthCm: 80,
+            openingHeightCm: 210,
+            openingSillCm: 0,
+          },
+        };
+      }
+      if (tool === 'window') {
+        return {
+          activeTool: tool,
+          draft: {
+            ...state.draft,
+            openingType: 'window',
+            openingWidthCm: 120,
+            openingHeightCm: 130,
+            openingSillCm: 100,
+          },
+        };
+      }
+      return { activeTool: tool };
+    }),
+
+  setViewMode: (viewMode) => set({ viewMode }),
+  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveFloorId: (activeFloorId) => set({ activeFloorId, selection: null }),
+  setSelection: (selection) => set({ selection }),
+
+  updateSnap: (patch) =>
+    set((state) => ({
+      snap: { ...state.snap, ...patch },
+    })),
+
+  updateDraft: (patch) =>
+    set((state) => ({
+      draft: { ...state.draft, ...patch },
+    })),
+
+  setCursorFeedback: (cursorWorldCm, activeSnapKind) =>
+    set({ cursorWorldCm, activeSnapKind }),
+
+  setZoomPercent: (zoomPercent) => set({ zoomPercent }),
+  triggerResetView: () => set((state) => ({ resetViewCounter: state.resetViewCounter + 1 })),
+  setShowGhostFloor2D: (showGhostFloor2D) => set({ showGhostFloor2D }),
+
+  setPendingCalibration: (pendingCalibration) => set({ pendingCalibration }),
+
+  setXrayEnabled: (xrayEnabled) => set({ xrayEnabled }),
+  setXrayOpacity: (xrayOpacity) => set({ xrayOpacity: Math.max(0, Math.min(1, xrayOpacity)) }),
+  setXrayWireframe: (xrayWireframe) => set({ xrayWireframe }),
+  setShowFloorplan3D: (showFloorplan3D) => set({ showFloorplan3D }),
+  setShowAllFloors3D: (showAllFloors3D) => set({ showAllFloors3D }),
+  setTransformMode3D: (transformMode3D) => set({ transformMode3D }),
+  setCheckFurnitureClashes: (checkFurnitureClashes) => set({ checkFurnitureClashes }),
+  setShowMepLabels3D: (showMepLabels3D) => set({ showMepLabels3D }),
+  setHighlightWallChases: (highlightWallChases) => set({ highlightWallChases }),
+  setShowRadiant3D: (showRadiant3D) => set({ showRadiant3D }),
+  setRenderQuality3D: (renderQuality3D) => set({ renderQuality3D }),
+  setRoofMode3D: (roofMode3D) => set({ roofMode3D }),
+  setRenderMode3D: (enabled) =>
+    set((state) => {
+      if (enabled === state.renderMode3D) return {};
+      if (enabled) {
+        return {
+          renderMode3D: true,
+          preRenderSnapshot: {
+            roofMode3D: state.roofMode3D,
+            xrayEnabled: state.xrayEnabled,
+            highlightWallChases: state.highlightWallChases,
+            showRadiant3D: state.showRadiant3D,
+            showFloorplan3D: state.showFloorplan3D,
+            showAllFloors3D: state.showAllFloors3D,
+            showMepLabels3D: state.showMepLabels3D,
+          },
+          roofMode3D: 'on',
+          showAllFloors3D: true,
+          xrayEnabled: false,
+          highlightWallChases: false,
+          showRadiant3D: false,
+          showFloorplan3D: false,
+          showMepLabels3D: false,
+        };
+      }
+      const snap = state.preRenderSnapshot;
+      return {
+        renderMode3D: false,
+        roofMode3D: snap?.roofMode3D ?? state.roofMode3D,
+        xrayEnabled: snap?.xrayEnabled ?? state.xrayEnabled,
+        highlightWallChases: snap?.highlightWallChases ?? state.highlightWallChases,
+        showRadiant3D: snap?.showRadiant3D ?? state.showRadiant3D,
+        showFloorplan3D: snap?.showFloorplan3D ?? state.showFloorplan3D,
+        showAllFloors3D: snap?.showAllFloors3D ?? state.showAllFloors3D,
+        showMepLabels3D: snap?.showMepLabels3D ?? state.showMepLabels3D,
+        preRenderSnapshot: null,
+      };
+    }),
+  setRenderSunTimeHours: (hours) =>
+    set({ renderSunTimeHours: Math.max(6, Math.min(21.5, hours)) }),
+  setRenderIndoorLights: (renderIndoorLights) => set({ renderIndoorLights }),
+  enterWalkMode3D: () =>
+    set((state) => {
+      if (state.walkMode3D) return {};
+      return {
+        walkMode3D: true,
+        preWalkSnapshot: {
+          showAllFloors3D: state.showAllFloors3D,
+          xrayEnabled: state.xrayEnabled,
+        },
+        showAllFloors3D: true,
+        xrayEnabled: false,
+        selection: null,
+        openDoorIds: {},
+        hoveredDoorId: null,
+      };
+    }),
+  exitWalkMode3D: () =>
+    set((state) => {
+      if (!state.walkMode3D) return {};
+      return {
+        walkMode3D: false,
+        showAllFloors3D: state.preWalkSnapshot?.showAllFloors3D ?? state.showAllFloors3D,
+        xrayEnabled: state.preWalkSnapshot?.xrayEnabled ?? state.xrayEnabled,
+        preWalkSnapshot: null,
+        openDoorIds: {},
+        hoveredDoorId: null,
+      };
+    }),
+  toggleWalkDoor: (openingId) =>
+    set((state) => {
+      const next = { ...state.openDoorIds };
+      if (next[openingId]) {
+        delete next[openingId];
+      } else {
+        next[openingId] = true;
+      }
+      return { openDoorIds: next };
+    }),
+  setHoveredDoorId: (hoveredDoorId) =>
+    set((state) => (state.hoveredDoorId === hoveredDoorId ? state : { hoveredDoorId })),
+  resetWalkDoors: () =>
+    set((state) =>
+      Object.keys(state.openDoorIds).length === 0 && state.hoveredDoorId === null
+        ? state
+        : { openDoorIds: {}, hoveredDoorId: null },
+    ),
+  setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
+  triggerResetCamera3D: () =>
+    set((state) => ({ resetCamera3DCounter: state.resetCamera3DCounter + 1 })),
+  triggerInvalidate3D: () =>
+    set((state) => ({ invalidate3DCounter: state.invalidate3DCounter + 1 })),
+
+  setConfigurations: (configurations) => set({ configurations }),
+  setActiveConfigId: (activeConfigId) => set({ activeConfigId }),
+  setLastSavedProjectUpdatedAt: (lastSavedProjectUpdatedAt) =>
+    set({ lastSavedProjectUpdatedAt }),
+
+  notify: (text, tone = 'info') => {
+    if (notifyTimer !== null) {
+      window.clearTimeout(notifyTimer);
+    }
+    set({ notification: { text, tone } });
+    notifyTimer = window.setTimeout(() => {
+      set({ notification: null });
+    }, 4000);
+  },
+
+  clearNotification: () => set({ notification: null }),
+}));

@@ -1,0 +1,214 @@
+import { memo, useMemo } from 'react';
+import {
+  Magnet,
+  Grid,
+  CornerDownRight,
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+} from 'lucide-react';
+import { useProjectStore } from '@/store/useProjectStore';
+import { useUiStore } from '@/store/useUiStore';
+import { evaluateCompliance, summarizeCompliance } from '@/engine/compliance';
+import type { SnapKind } from '@/types/tools';
+
+const SNAP_KIND_LABELS: Record<SnapKind, string> = {
+  endpoint: 'Vertice',
+  midpoint: 'Punto medio',
+  ortho: 'Orto 45°/90°',
+  grid: 'Griglia',
+  wall: 'Muro',
+  none: 'Libero',
+};
+
+/** Isolated readout so high-frequency 2D cursor updates never re-render StatusBar or compliance badges. */
+const CursorCoordsReadout = memo(function CursorCoordsReadout({
+  unit,
+}: {
+  unit: 'cm' | 'm';
+}) {
+  const cursorWorldCm = useUiStore((s) => s.cursorWorldCm);
+  const formatCoord = (val: number) =>
+    unit === 'm' ? `${(val / 100).toFixed(2)} m` : `${Math.round(val)} cm`;
+
+  return (
+    <div className="flex items-center gap-2 tabular-nums text-ink-primary">
+      <span className="text-ink-muted">X</span>
+      <span className="w-16 text-right">
+        {cursorWorldCm ? formatCoord(cursorWorldCm.x) : '—'}
+      </span>
+      <span className="text-ink-muted">Y</span>
+      <span className="w-16 text-right">
+        {cursorWorldCm ? formatCoord(cursorWorldCm.y) : '—'}
+      </span>
+    </div>
+  );
+});
+
+const SnapKindText = memo(function SnapKindText({ enabled }: { enabled: boolean }) {
+  const activeSnapKind = useUiStore((s) => s.activeSnapKind);
+  return <span>SNAP: {enabled ? SNAP_KIND_LABELS[activeSnapKind] : 'OFF'}</span>;
+});
+
+export function StatusBar() {
+  // Atomic project selectors: avoid re-rendering or re-running compliance on layer/priceList edits
+  const floors = useProjectStore((s) => s.project.floors);
+  const unit = useProjectStore((s) => s.project.meta.unit);
+  const hasGas = useProjectStore((s) => s.project.meta.hasGas === true);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const activeFloor = useMemo(
+    () => floors.find((f) => f.id === activeFloorId) ?? floors[0]!,
+    [floors, activeFloorId],
+  );
+  const zoomPercent = useUiStore((s) => s.zoomPercent);
+  const snap = useUiStore((s) => s.snap);
+  const updateSnap = useUiStore((s) => s.updateSnap);
+  const setActiveTab = useUiStore((s) => s.setActiveTab);
+  const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
+  const notification = useUiStore((s) => s.notification);
+
+  const complianceSummary = useMemo(() => {
+    const projSnapshot = useProjectStore.getState().project;
+    return summarizeCompliance(
+      evaluateCompliance(projSnapshot, { includeFurnitureClashes: checkFurnitureClashes }),
+    );
+  }, [floors, hasGas, checkFurnitureClashes]);
+
+  return (
+    <footer className="flex h-7 shrink-0 items-center justify-between border-t border-canvas-border bg-canvas-panel px-3 font-mono text-[11px] text-ink-secondary select-none">
+      {/* Left: Live Coordinates & Scale */}
+      <div className="flex items-center gap-3 min-w-0">
+        <CursorCoordsReadout unit={unit} />
+
+        <span className="text-canvas-borderStrong">|</span>
+
+        <span className="tabular-nums">Zoom {zoomPercent}%</span>
+
+        <span className="text-canvas-borderStrong hidden md:inline">|</span>
+
+        <span className="tabular-nums hidden md:inline">
+          {activeFloor.name} (+{(activeFloor.elevationCm / 100).toFixed(2)} m) ·{' '}
+          {activeFloor.floorplan.pixelsPerMeter.toFixed(1)} px/m
+        </span>
+
+        {notification && (
+          <>
+            <span className="text-canvas-borderStrong">|</span>
+            <span
+              className={`truncate max-w-md font-sans text-[11px] ${
+                notification.tone === 'error'
+                  ? 'text-status-error font-medium'
+                  : notification.tone === 'warn'
+                    ? 'text-status-warn font-medium'
+                    : 'text-ink-primary'
+              }`}
+            >
+              {notification.text}
+            </span>
+          </>
+        )}
+      </div>
+
+      {/* Right: Snap Toggles + Summary */}
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => updateSnap({ enabled: !snap.enabled })}
+          title="Attiva/Disattiva Snap magnetico"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            snap.enabled
+              ? 'border-ink-primary bg-ink-primary text-white'
+              : 'border-canvas-border bg-canvas-surface text-ink-muted'
+          }`}
+        >
+          <Magnet className="h-3 w-3" />
+          <SnapKindText enabled={snap.enabled} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateSnap({ grid: !snap.grid })}
+          title="Snap Griglia (10 cm)"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            snap.grid && snap.enabled
+              ? 'border-canvas-borderStrong bg-canvas-surface text-ink-primary'
+              : 'border-canvas-border bg-transparent text-ink-muted'
+          }`}
+        >
+          <Grid className="h-3 w-3" />
+          <span>{snap.gridSizeCm}cm</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateSnap({ ortho: !snap.ortho })}
+          title="Vincolo ortogonale 0°/45°/90°"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            snap.ortho && snap.enabled
+              ? 'border-canvas-borderStrong bg-canvas-surface text-ink-primary'
+              : 'border-canvas-border bg-transparent text-ink-muted'
+          }`}
+        >
+          <CornerDownRight className="h-3 w-3" />
+          <span>ORTO</span>
+        </button>
+
+        <span className="text-canvas-borderStrong mx-1 hidden lg:inline">|</span>
+
+        <div className="hidden lg:flex items-center gap-2 text-[10px] text-ink-secondary">
+          <span>{activeFloor.walls.length} muri</span>
+          <span>·</span>
+          <span>{activeFloor.rooms.length} stanze</span>
+          <span>·</span>
+          <span>{activeFloor.mepNodes.length} nodi</span>
+          <span>·</span>
+          <span>{activeFloor.mepRoutes.length} tracce</span>
+
+          <div className="flex items-center gap-1 ml-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('compliance')}
+              title="Apri pannello verifica normative (Errori)"
+              className={`flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                complianceSummary.errors > 0
+                  ? 'border-red-300 bg-red-50 text-status-error hover:bg-red-100'
+                  : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              <AlertCircle className="h-3 w-3" />
+              <span className="tabular-nums">{complianceSummary.errors} Err</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('compliance')}
+              title="Apri pannello verifica normative (Avvisi)"
+              className={`flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                complianceSummary.warnings > 0
+                  ? 'border-amber-300 bg-amber-50 text-status-warn hover:bg-amber-100'
+                  : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              <AlertTriangle className="h-3 w-3" />
+              <span className="tabular-nums">{complianceSummary.warnings} Avv</span>
+            </button>
+
+            {complianceSummary.errors === 0 &&
+              complianceSummary.warnings === 0 &&
+              complianceSummary.ok > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('compliance')}
+                  title="Tutte le verifiche preliminari sono conformi"
+                  className="flex items-center gap-1 rounded-sm border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-status-ok"
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>OK</span>
+                </button>
+              )}
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}

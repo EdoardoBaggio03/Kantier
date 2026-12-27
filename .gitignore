@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-ssr/
+src-tauri/target/
+
+# Personal docs, site photos, private projects & scratch files
+docs/foto-cantiere/
+docs/progetti/
+docs/_tmp/
+scripts/pdf-import/
+STATE.md
+
+# Personal & sensitive files (media, PDFs, signing keys, env)
+*.heic
+*.HEIC
+*.pdf
+*.key
+*.key.pub
+.env
+.env*
+
+# Private project JSONs in public/ (keep only public demo-*.kantier.json)
+public/*.kantier.json
+!public/demo-*.kantier.json
+
+# Editor & OS
+.vscode/
+.DS_Store
+Thumbs.db
+*.local
+
+# Local audit / scratch outputs
+output.txt

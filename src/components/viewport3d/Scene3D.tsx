@@ -1,0 +1,1707 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef, MutableRefObject, RefObject } from 'react';
+import * as THREE from 'three';
+import { Canvas, useThree } from '@react-three/fiber';
+import type { ThreeEvent } from '@react-three/fiber';
+import { ContactShadows, Grid, OrbitControls, Sky } from '@react-three/drei';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  ScanEye,
+  Grid3x3,
+  RotateCcw,
+  Map as MapIcon,
+  Layers2,
+  Move,
+  RotateCw,
+  ShieldAlert,
+  Tag,
+  Zap,
+  Flame,
+  Gauge,
+  Footprints,
+  Home,
+  X,
+  Sun,
+  Moon,
+  Lightbulb,
+  Camera,
+  Sparkles,
+  DoorOpen,
+  DoorClosed,
+} from 'lucide-react';
+import { useProjectStore } from '@/store/useProjectStore';
+import { useUiStore } from '@/store/useUiStore';
+import {
+  CM_TO_M,
+  buildFloorSlabGeometry,
+  buildRoomFloorGeometry,
+  computeMultiFloorBounds3D,
+  computeStairArrivalCutouts,
+  getInteractiveDoorLabel,
+} from '@/engine/wallExtrusion';
+import { clearPbrTextureCache, getPbrMaterialSpec } from '@/engine/pbrMaterials';
+import {
+  buildRenderSnapshotFileName,
+  isTauriRuntime,
+  savePngDataUrl,
+} from '@/services/fileIO';
+import { WallMesh3D } from '@/components/viewport3d/WallMesh3D';
+import { Staircase3D } from '@/components/viewport3d/Staircase3D';
+import { MepNetwork3D } from '@/components/viewport3d/MepNetwork3D';
+import { Furniture3D } from '@/components/viewport3d/Furniture3D';
+import { RoofAndCeilings3D } from '@/components/viewport3d/RoofAndCeilings3D';
+import { FirstPersonControls } from '@/components/viewport3d/FirstPersonControls';
+import type { FloorLevel, Opening, Point2D, Room } from '@/types/project';
+import type { RenderQuality3D, RoofMode3D } from '@/types/tools';
+
+const NOOP_RAYCAST = () => {};
+const EMPTY_OPENINGS: Opening[] = [];
+const EMPTY_CUTOUTS: Point2D[][] = [];
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+const _colorA = new THREE.Color();
+const _colorB = new THREE.Color();
+function lerpColorHex(hexA: string, hexB: string, t: number): string {
+  _colorA.set(hexA);
+  _colorB.set(hexB);
+  _colorA.lerp(_colorB, clamp01(t));
+  return `#${_colorA.getHexString()}`;
+}
+
+function formatSunTime(hours: number): string {
+  const totalMinutes = Math.round(hours * 60);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+interface RenderSunLighting {
+  sunPosition: [number, number, number];
+  lightPosition: [number, number, number];
+  lightColor: string;
+  lightIntensity: number;
+  fillIntensity: number;
+  fillColor: string;
+  ambientIntensity: number;
+  ambientColor: string;
+  hemiSkyColor: string;
+  hemiGroundColor: string;
+  hemiIntensity: number;
+  fogColor: string;
+  turbidity: number;
+  rayleigh: number;
+  exposure: number;
+  envIntensity: number;
+  isNight: boolean;
+}
+
+function computeRenderSunLighting(
+  hours: number,
+  cx: number,
+  cz: number,
+): RenderSunLighting {
+  const h = Math.max(6, Math.min(21.5, hours));
+  const dayProgress = (h - 6) / 13.75; // 0 at 06:00, ~0.51 at 13:00, 1.0 at 19:45
+  const clampedDay = clamp01(dayProgress);
+
+  // Sweep East (+X) -> South (+Z) -> West (-X) -> twilight WNW
+  const azimuthRad = -Math.PI * 0.48 + Math.min(1.12, Math.max(0, dayProgress)) * Math.PI * 0.96;
+  const rawElevDeg =
+    h <= 19.75
+      ? Math.sin(clampedDay * Math.PI) * 62
+      : lerp(0, -6, clamp01((h - 19.75) / 1.75));
+  const elevRad = (Math.max(-6, rawElevDeg) * Math.PI) / 180;
+
+  const skyRadius = 100;
+  const cosElev = Math.cos(elevRad);
+  const sunX = Math.sin(azimuthRad) * cosElev * -1; // +X at morning, -X at evening
+  const sunY = Math.sin(elevRad);
+  const sunZ = Math.cos(azimuthRad) * cosElev; // +Z (South) around midday
+
+  const sunPosition: [number, number, number] = [
+    cx + sunX * skyRadius,
+    sunY * skyRadius,
+    cz + sunZ * skyRadius,
+  ];
+
+  // Keyframe factors: dawn (6..8), midday (8..18), sunset (18..19.75), night (19.75..21.5)
+  const goldenDawn = 1 - clamp01((h - 6.0) / 2.2);
+  const goldenDusk = clamp01((h - 17.5) / 2.1) * (1 - clamp01((h - 19.75) / 0.8));
+  const golden = Math.max(goldenDawn, goldenDusk);
+  const night = clamp01((h - 19.25) / 1.0);
+  const noonFactor = clamp01(Math.sin(clampedDay * Math.PI));
+
+  // Keep shadow light safely above horizon; smoothly switch to cool moonlight at night
+  const sunLightDist = 28;
+  const sunLightY = Math.max(5.5, Math.sin(Math.max(0.18, elevRad)) * sunLightDist);
+  const lightPosition: [number, number, number] =
+    night > 0.65
+      ? [cx - 14, 18, cz + 14]
+      : [cx + sunX * sunLightDist, sunLightY, cz + sunZ * sunLightDist];
+
+  let lightColor = lerpColorHex('#FFF6E8', '#FFFDF8', noonFactor);
+  lightColor = lerpColorHex(lightColor, '#FFA95C', golden * 0.85);
+  lightColor = lerpColorHex(lightColor, '#6E94D6', night);
+
+  const dayLightIntensity = lerp(1.05, 1.38, noonFactor);
+  const lightIntensity = lerp(
+    lerp(dayLightIntensity, 0.92, golden * 0.55),
+    0.12,
+    night,
+  );
+
+  const fillIntensity = lerp(lerp(0.28, 0.16, golden * 0.5), 0.06, night);
+  const fillColor = lerpColorHex('#DCE8F7', '#425B87', night);
+
+  const ambientIntensity = lerp(lerp(0.4, 0.28, golden * 0.6), 0.08, night);
+  const ambientColor = lerpColorHex(
+    lerpColorHex('#FAF8F3', '#FFDCC0', golden * 0.5),
+    '#263654',
+    night,
+  );
+
+  const hemiSkyColor = lerpColorHex(
+    lerpColorHex('#DCEAF8', '#F2C199', golden * 0.65),
+    '#384F75',
+    night,
+  );
+  const hemiGroundColor = lerpColorHex('#96A389', '#181E29', night);
+  const hemiIntensity = lerp(lerp(0.46, 0.34, golden * 0.4), 0.1, night);
+
+  let fogColor = lerpColorHex('#D8E6F2', '#EAD6C4', golden * 0.85);
+  fogColor = lerpColorHex(fogColor, '#162033', night);
+
+  const turbidity = lerp(lerp(2.6, 5.8, golden), 10, night);
+  const rayleigh = lerp(lerp(0.9, 2.2, golden), 0.25, night);
+
+  const exposure = lerp(lerp(1.03, 1.0, golden * 0.3), 1.12, night);
+  const envIntensity = lerp(lerp(0.45, 0.34, golden * 0.5), 0.1, night);
+
+  return {
+    sunPosition,
+    lightPosition,
+    lightColor,
+    lightIntensity,
+    fillIntensity,
+    fillColor,
+    ambientIntensity,
+    ambientColor,
+    hemiSkyColor,
+    hemiGroundColor,
+    hemiIntensity,
+    fogColor,
+    turbidity,
+    rayleigh,
+    exposure,
+    envIntensity,
+    isNight: h >= 20,
+  };
+}
+
+function RenderEnvironment3D({
+  renderMode,
+  exposure,
+  envIntensity,
+}: {
+  renderMode: boolean;
+  exposure: number;
+  envIntensity: number;
+}) {
+  const { gl, scene, invalidate } = useThree();
+
+  useEffect(() => {
+    gl.outputColorSpace = THREE.SRGBColorSpace;
+    gl.toneMapping = THREE.ACESFilmicToneMapping;
+    gl.toneMappingExposure = renderMode ? exposure : 1.0;
+    scene.environmentIntensity = renderMode ? envIntensity : 1.0;
+    invalidate();
+  }, [gl, scene, renderMode, exposure, envIntensity, invalidate]);
+
+  useEffect(() => {
+    if (!renderMode) {
+      scene.environment = null;
+      scene.environmentIntensity = 1.0;
+      invalidate();
+      return;
+    }
+
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    scene.environment = envRT.texture;
+    invalidate();
+
+    return () => {
+      scene.environment = null;
+      scene.environmentIntensity = 1.0;
+      envRT.dispose();
+      invalidate();
+    };
+  }, [gl, scene, renderMode, invalidate]);
+
+  return null;
+}
+
+const GroundContactShadows3D = memo(function GroundContactShadows3D({
+  cx,
+  cz,
+  scale,
+  resolution,
+}: {
+  cx: number;
+  cz: number;
+  scale: number;
+  resolution: number;
+}) {
+  return (
+    <ContactShadows
+      position={[cx, 0.004, cz]}
+      scale={scale}
+      resolution={resolution}
+      frames={1}
+      far={0.75}
+      blur={2.2}
+      opacity={0.32}
+      color="#1E2022"
+      depthWrite={false}
+    />
+  );
+});
+
+function SnapshotController3D({
+  captureRef,
+  renderQuality,
+}: {
+  captureRef: MutableRefObject<(() => string | null) | null>;
+  renderQuality: RenderQuality3D;
+}) {
+  const { gl, scene, camera, invalidate } = useThree();
+
+  useEffect(() => {
+    captureRef.current = () => {
+      const prevPixelRatio = gl.getPixelRatio();
+      const targetPixelRatio = Math.max(prevPixelRatio, renderQuality === 'eco' ? 1.5 : 2);
+      const hidden: THREE.Object3D[] = [];
+
+      scene.traverse((obj) => {
+        if (!obj.visible) return;
+        const asTc = obj as THREE.Object3D & { isTransformControls?: boolean };
+        if (asTc.isTransformControls || obj.userData?.isEditorGizmo === true) {
+          obj.visible = false;
+          hidden.push(obj);
+        }
+      });
+
+      try {
+        gl.setPixelRatio(targetPixelRatio);
+        gl.render(scene, camera);
+        return gl.domElement.toDataURL('image/png');
+      } finally {
+        for (const obj of hidden) {
+          obj.visible = true;
+        }
+        gl.setPixelRatio(prevPixelRatio);
+        invalidate();
+      }
+    };
+
+    return () => {
+      captureRef.current = null;
+    };
+  }, [gl, scene, camera, invalidate, captureRef, renderQuality]);
+
+  return null;
+}
+
+const ROOM_FLOOR_COLORS: Record<string, string> = {
+  living: '#DFDCD2',
+  kitchen: '#E6DFCE',
+  bedroom: '#DDD8CE',
+  bathroom: '#D5DEE6',
+  hallway: '#DCDCD7',
+  utility: '#D7D9DB',
+};
+
+const RoomFloorMesh3D = memo(function RoomFloorMesh3D({
+  room,
+  selected,
+  layerOpacity,
+  xrayEnabled,
+  xrayOpacity,
+  shadowsEnabled,
+  onSelect,
+}: {
+  room: Room;
+  selected: boolean;
+  layerOpacity: number;
+  xrayEnabled: boolean;
+  xrayOpacity: number;
+  shadowsEnabled: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const geometry = useMemo(() => buildRoomFloorGeometry(room.points), [room.points]);
+  const fallbackColor = ROOM_FLOOR_COLORS[room.type] ?? '#DFDCD2';
+  const pbr = useMemo(
+    () =>
+      selected
+        ? { color: '#BAE6FD', roughness: 0.85, metalness: 0, map: null }
+        : getPbrMaterialSpec(room.floorMaterial, fallbackColor),
+    [selected, room.floorMaterial, fallbackColor],
+  );
+
+  useEffect(() => {
+    return () => {
+      geometry?.dispose();
+    };
+  }, [geometry]);
+
+  if (!geometry) return null;
+
+  const effectiveOpacity = xrayEnabled
+    ? Math.max(0.1, xrayOpacity * layerOpacity)
+    : layerOpacity;
+  const isTransparent = xrayEnabled || effectiveOpacity < 0.99;
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (useUiStore.getState().walkMode3D) return;
+    e.stopPropagation();
+    onSelect(room.id);
+  };
+
+  return (
+    <mesh
+      geometry={geometry}
+      position={[0, 0.002, 0]}
+      rotation={[-Math.PI / 2, 0, 0]}
+      receiveShadow={shadowsEnabled && !isTransparent}
+      onClick={handleClick}
+    >
+      <meshStandardMaterial
+        color={pbr.color}
+        map={pbr.map}
+        roughness={pbr.roughness}
+        metalness={pbr.metalness}
+        transparent={isTransparent}
+        opacity={effectiveOpacity}
+        depthWrite={!isTransparent}
+        polygonOffset
+        polygonOffsetFactor={-1}
+        polygonOffsetUnits={-1}
+      />
+    </mesh>
+  );
+});
+
+function FloorplanPlane3D({ floor }: { floor: FloorLevel }) {
+  const showFloorplan3D = useUiStore((s) => s.showFloorplan3D);
+  const invalidate = useThree((s) => s.invalidate);
+  const floorplan = floor.floorplan;
+  const [texture, setTexture] = useState<THREE.Texture | null>(null);
+
+  useEffect(() => {
+    if (!floorplan.dataUrl || !showFloorplan3D) {
+      setTexture(null);
+      invalidate();
+      return;
+    }
+
+    let cancelled = false;
+    const img = new window.Image();
+    img.onload = () => {
+      if (cancelled) return;
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+      setTexture(tex);
+      invalidate();
+    };
+    img.src = floorplan.dataUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [floorplan.dataUrl, showFloorplan3D, invalidate]);
+
+  useEffect(() => {
+    return () => {
+      texture?.dispose();
+    };
+  }, [texture]);
+
+  if (!texture || !showFloorplan3D || floorplan.naturalWidth <= 0 || floorplan.naturalHeight <= 0) {
+    return null;
+  }
+
+  const widthM = floorplan.naturalWidth / floorplan.pixelsPerMeter;
+  const depthM = floorplan.naturalHeight / floorplan.pixelsPerMeter;
+  const centerX = floorplan.offsetX * CM_TO_M + widthM / 2;
+  const centerZ = floorplan.offsetY * CM_TO_M + depthM / 2;
+
+  return (
+    <mesh
+      position={[centerX, 0.001, centerZ]}
+      rotation={[-Math.PI / 2, 0, 0]}
+      renderOrder={1}
+    >
+      <planeGeometry args={[widthM, depthM]} />
+      <meshBasicMaterial
+        map={texture}
+        transparent
+        opacity={floorplan.opacity}
+        depthWrite={false}
+        polygonOffset
+        polygonOffsetFactor={-1}
+        polygonOffsetUnits={-1}
+      />
+    </mesh>
+  );
+}
+
+const FloorGroup3D = memo(function FloorGroup3D({
+  floor,
+  allFloors,
+  extraSlabCutouts,
+  isActiveFloor,
+  showFloorplan,
+  shadowsEnabled,
+  orbitRef,
+}: {
+  floor: FloorLevel;
+  allFloors: FloorLevel[];
+  extraSlabCutouts: Point2D[][];
+  isActiveFloor: boolean;
+  showFloorplan: boolean;
+  shadowsEnabled: boolean;
+  orbitRef: RefObject<ComponentRef<typeof OrbitControls>>;
+}) {
+  const structureLayer = useProjectStore((s) => s.project.layers.structure);
+  const selection = useUiStore((s) => s.selection);
+  const setSelection = useUiStore((s) => s.setSelection);
+  const setActiveFloorId = useUiStore((s) => s.setActiveFloorId);
+  const xrayEnabled = useUiStore((s) => s.xrayEnabled);
+  const xrayOpacity = useUiStore((s) => s.xrayOpacity);
+  const xrayWireframe = useUiStore((s) => s.xrayWireframe);
+
+  const openingsByWall = useMemo(() => {
+    const map = new Map<string, Opening[]>();
+    for (const op of floor.openings) {
+      const list = map.get(op.wallId);
+      if (list) list.push(op);
+      else map.set(op.wallId, [op]);
+    }
+    return map;
+  }, [floor.openings]);
+
+  const stairCutoutsByWall = useMemo(
+    () => computeStairArrivalCutouts(floor, allFloors),
+    [floor, allFloors],
+  );
+
+  const slabData = useMemo(
+    () => buildFloorSlabGeometry(floor, extraSlabCutouts),
+    [floor, extraSlabCutouts],
+  );
+
+  useEffect(() => {
+    return () => {
+      slabData?.geometry.dispose();
+    };
+  }, [slabData]);
+
+  const selectOnFloor = useCallback(
+    (kind: 'wall' | 'opening' | 'room', id: string) => {
+      if (useUiStore.getState().walkMode3D) return;
+      if (!isActiveFloor) setActiveFloorId(floor.id);
+      setSelection({ kind, id });
+    },
+    [floor.id, isActiveFloor, setActiveFloorId, setSelection],
+  );
+  const handleSelectRoom = useCallback((id: string) => selectOnFloor('room', id), [selectOnFloor]);
+  const handleSelectWall = useCallback((id: string) => selectOnFloor('wall', id), [selectOnFloor]);
+  const handleSelectOpening = useCallback(
+    (id: string) => selectOnFloor('opening', id),
+    [selectOnFloor],
+  );
+
+  const elevationM = floor.elevationCm * CM_TO_M;
+  const slabOpacity = xrayEnabled
+    ? Math.max(0.08, xrayOpacity * 0.7 * structureLayer.opacity)
+    : structureLayer.opacity;
+  const slabTransparent = xrayEnabled || slabOpacity < 0.99;
+
+  return (
+    <group position={[0, elevationM, 0]}>
+      {/* Inter-floor architectural slab with clean stairwell cutout holes */}
+      {structureLayer.visible && slabData && (
+        <mesh
+          geometry={slabData.geometry}
+          position={[0, -slabData.thicknessM - 0.002, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          castShadow={shadowsEnabled && !slabTransparent}
+          receiveShadow={shadowsEnabled && !slabTransparent}
+        >
+          <meshStandardMaterial
+            color="#D0CCC2"
+            roughness={0.92}
+            metalness={0}
+            transparent={slabTransparent}
+            opacity={slabOpacity}
+            depthWrite={!slabTransparent}
+            wireframe={xrayEnabled && xrayWireframe}
+          />
+        </mesh>
+      )}
+
+      {/* Active floor 2D floorplan projection */}
+      {showFloorplan && <FloorplanPlane3D floor={floor} />}
+
+      {/* Rooms, Staircases & Extruded Walls */}
+      {structureLayer.visible && (
+        <group>
+          {floor.rooms.map((room) => (
+            <RoomFloorMesh3D
+              key={room.id}
+              room={room}
+              selected={isActiveFloor && selection?.kind === 'room' && selection.id === room.id}
+              layerOpacity={structureLayer.opacity}
+              xrayEnabled={xrayEnabled}
+              xrayOpacity={xrayOpacity}
+              shadowsEnabled={shadowsEnabled}
+              onSelect={handleSelectRoom}
+            />
+          ))}
+
+          {(floor.stairs ?? []).map((stair) => (
+            <Staircase3D
+              key={stair.id}
+              stair={stair}
+              layerOpacity={structureLayer.opacity}
+              xrayEnabled={xrayEnabled}
+              xrayOpacity={xrayOpacity}
+              xrayWireframe={xrayWireframe}
+            />
+          ))}
+
+          {floor.walls.map((wall) => (
+            <WallMesh3D
+              key={wall.id}
+              wall={wall}
+              openings={openingsByWall.get(wall.id) ?? EMPTY_OPENINGS}
+              virtualCutouts={stairCutoutsByWall.get(wall.id)}
+              selectedWall={isActiveFloor && selection?.kind === 'wall' && selection.id === wall.id}
+              selectedOpeningId={
+                isActiveFloor && selection?.kind === 'opening' ? selection.id : null
+              }
+              layerOpacity={structureLayer.opacity}
+              xrayEnabled={xrayEnabled}
+              xrayOpacity={xrayOpacity}
+              xrayWireframe={xrayWireframe}
+              onSelectWall={handleSelectWall}
+              onSelectOpening={handleSelectOpening}
+            />
+          ))}
+        </group>
+      )}
+
+      {/* Floor MEP Systems (Instanced pipes + LineSegments radiant) */}
+      <MepNetwork3D floor={floor} />
+
+      {/* Floor Furniture (Parametric blocks + GLB models + TransformControls) */}
+      <Furniture3D floor={floor} isActiveFloor={isActiveFloor} orbitRef={orbitRef} />
+    </group>
+  );
+});
+
+/**
+ * Triggers on-demand R3F frames (`frameloop="demand"`) strictly when relevant
+ * project geometry, layers, viewport toggles, or selection change -> 0% idle CPU.
+ */
+function InvalidateOnChange() {
+  const invalidate = useThree((s) => s.invalidate);
+  const floors = useProjectStore((s) => s.project.floors);
+  const layers = useProjectStore((s) => s.project.layers);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const showAllFloors3D = useUiStore((s) => s.showAllFloors3D);
+  const xrayEnabled = useUiStore((s) => s.xrayEnabled);
+  const xrayOpacity = useUiStore((s) => s.xrayOpacity);
+  const xrayWireframe = useUiStore((s) => s.xrayWireframe);
+  const showFloorplan3D = useUiStore((s) => s.showFloorplan3D);
+  const highlightWallChases = useUiStore((s) => s.highlightWallChases);
+  const showMepLabels3D = useUiStore((s) => s.showMepLabels3D);
+  const showRadiant3D = useUiStore((s) => s.showRadiant3D);
+  const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
+  const selection = useUiStore((s) => s.selection);
+  const transformMode3D = useUiStore((s) => s.transformMode3D);
+  const renderQuality3D = useUiStore((s) => s.renderQuality3D);
+  const roofMode3D = useUiStore((s) => s.roofMode3D);
+  const renderMode3D = useUiStore((s) => s.renderMode3D);
+  const renderSunTimeHours = useUiStore((s) => s.renderSunTimeHours);
+  const renderIndoorLights = useUiStore((s) => s.renderIndoorLights);
+  const walkMode3D = useUiStore((s) => s.walkMode3D);
+  const invalidate3DCounter = useUiStore((s) => s.invalidate3DCounter);
+
+  useEffect(() => {
+    invalidate();
+  }, [
+    invalidate,
+    floors,
+    layers,
+    activeFloorId,
+    showAllFloors3D,
+    xrayEnabled,
+    xrayOpacity,
+    xrayWireframe,
+    showFloorplan3D,
+    highlightWallChases,
+    showMepLabels3D,
+    showRadiant3D,
+    checkFurnitureClashes,
+    selection,
+    transformMode3D,
+    renderQuality3D,
+    roofMode3D,
+    renderMode3D,
+    renderSunTimeHours,
+    renderIndoorLights,
+    walkMode3D,
+    invalidate3DCounter,
+  ]);
+
+  return null;
+}
+
+function CameraController3D({
+  visibleFloors,
+  controlsRef,
+  savedTargetRef,
+  hasInitializedRef,
+}: {
+  visibleFloors: FloorLevel[];
+  controlsRef: RefObject<ComponentRef<typeof OrbitControls>>;
+  savedTargetRef: MutableRefObject<THREE.Vector3 | null>;
+  hasInitializedRef: MutableRefObject<boolean>;
+}) {
+  const { camera, invalidate } = useThree();
+
+  const resetCamera3DCounter = useUiStore((s) => s.resetCamera3DCounter);
+  const resetViewCounter = useUiStore((s) => s.resetViewCounter);
+
+  const frameProject = () => {
+    const bounds = computeMultiFloorBounds3D(visibleFloors);
+    const [cx, cy, cz] = bounds.center;
+    const dist = Math.max(6.5, bounds.radiusM * 1.85);
+
+    camera.position.set(cx + dist * 0.78, cy + dist * 0.68, cz + dist * 0.78);
+    camera.lookAt(cx, cy, cz);
+
+    if (controlsRef.current) {
+      controlsRef.current.target.set(cx, cy, cz);
+      controlsRef.current.update();
+      savedTargetRef.current = controlsRef.current.target.clone();
+    }
+    invalidate();
+  };
+
+  useEffect(() => {
+    if (!hasInitializedRef.current) {
+      hasInitializedRef.current = true;
+      frameProject();
+    } else if (controlsRef.current && savedTargetRef.current) {
+      controlsRef.current.target.copy(savedTargetRef.current);
+      controlsRef.current.update();
+      invalidate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (resetCamera3DCounter > 0 || resetViewCounter > 0) {
+      frameProject();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetCamera3DCounter, resetViewCounter]);
+
+  return (
+    <OrbitControls
+      ref={controlsRef}
+      makeDefault
+      enableDamping
+      dampingFactor={0.08}
+      minDistance={1.2}
+      maxDistance={90}
+      maxPolarAngle={Math.PI * 0.495}
+      onChange={() => {
+        if (controlsRef.current) {
+          savedTargetRef.current = controlsRef.current.target.clone();
+        }
+        invalidate();
+      }}
+    />
+  );
+}
+
+function ExteriorEnvironment3D({
+  groundFloor,
+  centerX,
+  centerZ,
+  shadowsEnabled,
+  sunPosition,
+  fogColor,
+  turbidity,
+  rayleigh,
+}: {
+  groundFloor: FloorLevel | undefined;
+  centerX: number;
+  centerZ: number;
+  shadowsEnabled: boolean;
+  sunPosition?: [number, number, number];
+  fogColor?: string;
+  turbidity?: number;
+  rayleigh?: number;
+}) {
+  const apronBox = useMemo(() => {
+    if (!groundFloor) return null;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const w of groundFloor.walls) {
+      const halfT = w.thickness / 2;
+      minX = Math.min(minX, w.start.x - halfT, w.end.x - halfT);
+      maxX = Math.max(maxX, w.start.x + halfT, w.end.x + halfT);
+      minY = Math.min(minY, w.start.y - halfT, w.end.y - halfT);
+      maxY = Math.max(maxY, w.start.y + halfT, w.end.y + halfT);
+    }
+    for (const r of groundFloor.rooms) {
+      for (const p of r.points) {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    const margin = 95; // 95 cm concrete perimeter sidewalk apron
+    return {
+      cx: ((minX + maxX) / 2) * CM_TO_M,
+      cz: ((minY + maxY) / 2) * CM_TO_M,
+      w: (maxX - minX + margin * 2) * CM_TO_M,
+      d: (maxY - minY + margin * 2) * CM_TO_M,
+    };
+  }, [groundFloor]);
+
+  return (
+    <group>
+      {/* 100% offline procedural sky shader from drei */}
+      <Sky
+        distance={450}
+        sunPosition={sunPosition ?? [centerX + 28, 34, centerZ + 22]}
+        turbidity={turbidity ?? 3.2}
+        rayleigh={rayleigh ?? 0.85}
+        mieCoefficient={0.004}
+        mieDirectionalG={0.78}
+      />
+      <fog attach="fog" args={[fogColor ?? '#DCE8F2', 34, 96]} />
+
+      {/* Matte exterior lawn at Z = -15 cm */}
+      <mesh
+        position={[centerX, -0.15, centerZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow={shadowsEnabled}
+        raycast={NOOP_RAYCAST}
+      >
+        <planeGeometry args={[60, 60]} />
+        <meshStandardMaterial color="#98A88C" roughness={0.96} metalness={0} />
+      </mesh>
+
+      {/* Perimeter concrete sidewalk apron (-14.8 cm .. -1.2 cm) */}
+      {apronBox && (
+        <mesh
+          position={[apronBox.cx, -0.08, apronBox.cz]}
+          receiveShadow={shadowsEnabled}
+          raycast={NOOP_RAYCAST}
+        >
+          <boxGeometry args={[apronBox.w, 0.136, apronBox.d]} />
+          <meshStandardMaterial color="#C8C4B8" roughness={0.92} metalness={0} />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
+function ArchitecturalSceneContent({
+  onWalkLockChange,
+  onWalkElevationChange,
+  captureRef,
+  isTakingSnapshotRef,
+}: {
+  onWalkLockChange: (locked: boolean) => void;
+  onWalkElevationChange: (footZCm: number) => void;
+  captureRef: MutableRefObject<(() => string | null) | null>;
+  isTakingSnapshotRef: MutableRefObject<boolean>;
+}) {
+  const orbitRef = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const savedTargetRef = useRef<THREE.Vector3 | null>(null);
+  const hasInitializedRef = useRef(false);
+
+  const floors = useProjectStore((s) => s.project.floors);
+  const structureLayer = useProjectStore((s) => s.project.layers.structure);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const showAllFloors3D = useUiStore((s) => s.showAllFloors3D);
+  const renderQuality3D = useUiStore((s) => s.renderQuality3D);
+  const roofMode3D = useUiStore((s) => s.roofMode3D);
+  const renderMode3D = useUiStore((s) => s.renderMode3D);
+  const renderSunTimeHours = useUiStore((s) => s.renderSunTimeHours);
+  const walkMode3D = useUiStore((s) => s.walkMode3D);
+  const xrayEnabled = useUiStore((s) => s.xrayEnabled);
+  const xrayOpacity = useUiStore((s) => s.xrayOpacity);
+  const xrayWireframe = useUiStore((s) => s.xrayWireframe);
+
+  const activeFloor = useMemo(
+    () => floors.find((f) => f.id === activeFloorId) ?? floors[0]!,
+    [floors, activeFloorId],
+  );
+  const visibleFloors = useMemo(
+    () => (showAllFloors3D ? floors : [activeFloor]),
+    [showAllFloors3D, floors, activeFloor],
+  );
+  const groundFloor = useMemo(
+    () => floors.reduce<FloorLevel | undefined>((low, f) => (!low || f.elevationCm < low.elevationCm ? f : low), undefined),
+    [floors],
+  );
+
+  const bounds = useMemo(
+    () => computeMultiFloorBounds3D(visibleFloors),
+    [visibleFloors],
+  );
+
+  const extraSlabCutoutsByFloor = useMemo(() => {
+    const map = new Map<string, Point2D[][]>();
+    for (const floor of floors) {
+      if (floor.elevationCm <= 0) continue;
+      const lowerCutouts: Point2D[][] = [];
+      for (const other of floors) {
+        if (other.elevationCm < floor.elevationCm) {
+          for (const st of other.stairs ?? []) {
+            if (
+              st.slabCutoutPolygon &&
+              Math.abs(other.elevationCm + st.totalRiseCm - floor.elevationCm) <= 40
+            ) {
+              lowerCutouts.push(st.slabCutoutPolygon);
+            }
+          }
+        }
+      }
+      if (lowerCutouts.length > 0) {
+        map.set(floor.id, lowerCutouts);
+      }
+    }
+    return map;
+  }, [floors]);
+
+  // Clear procedural PBR CanvasTexture cache whenever the WebGL Canvas unmounts (2D/tab switch or context swap)
+  useEffect(() => {
+    return () => {
+      clearPbrTextureCache();
+    };
+  }, []);
+
+  const [cx, , cz] = bounds.center;
+  const shadowExtent = Math.max(14, bounds.radiusM * 2.2);
+  const contactScale = Math.max(18, Math.ceil(bounds.radiusM * 2.8));
+  const shadowsEnabled = renderQuality3D !== 'eco';
+  const shadowMapSize: [number, number] =
+    renderQuality3D === 'high' ? [2048, 2048] : [1024, 1024];
+
+  const showRoofAndCeilings =
+    renderMode3D || roofMode3D === 'on' || (roofMode3D === 'auto' && walkMode3D);
+  const showExterior = renderMode3D || walkMode3D || roofMode3D === 'on';
+
+  const sunState = useMemo(
+    () => computeRenderSunLighting(renderSunTimeHours, cx, cz),
+    [renderSunTimeHours, cx, cz],
+  );
+
+  return (
+    <>
+      {!showExterior && <color attach="background" args={['#EAE8E1']} />}
+      <InvalidateOnChange />
+      <RenderEnvironment3D
+        renderMode={renderMode3D}
+        exposure={sunState.exposure}
+        envIntensity={sunState.envIntensity}
+      />
+      <SnapshotController3D captureRef={captureRef} renderQuality={renderQuality3D} />
+
+      <ambientLight
+        intensity={renderMode3D ? sunState.ambientIntensity : showExterior ? 0.62 : 0.55}
+        color={renderMode3D ? sunState.ambientColor : '#FAF9F5'}
+      />
+      <hemisphereLight
+        args={[
+          renderMode3D ? sunState.hemiSkyColor : showExterior ? '#F0F6FC' : '#FFFFFF',
+          renderMode3D ? sunState.hemiGroundColor : showExterior ? '#9DA88F' : '#CFCBC0',
+          renderMode3D ? sunState.hemiIntensity : 0.58,
+        ]}
+      />
+      <directionalLight
+        position={renderMode3D ? sunState.lightPosition : [cx + 14, 22, cz + 12]}
+        intensity={renderMode3D ? sunState.lightIntensity : 1.08}
+        color={renderMode3D ? sunState.lightColor : '#FFFDF8'}
+        castShadow={shadowsEnabled}
+        shadow-mapSize={shadowMapSize}
+        shadow-bias={-0.0004}
+        shadow-camera-near={1}
+        shadow-camera-far={70}
+        shadow-camera-left={-shadowExtent}
+        shadow-camera-right={shadowExtent}
+        shadow-camera-top={shadowExtent}
+        shadow-camera-bottom={-shadowExtent}
+      />
+      <directionalLight
+        position={[cx - 12, 12, cz - 10]}
+        intensity={renderMode3D ? sunState.fillIntensity : 0.34}
+        color={renderMode3D ? sunState.fillColor : '#E6EEF5'}
+      />
+
+      {showExterior ? (
+        <ExteriorEnvironment3D
+          groundFloor={groundFloor}
+          centerX={cx}
+          centerZ={cz}
+          shadowsEnabled={shadowsEnabled}
+          sunPosition={renderMode3D ? sunState.sunPosition : undefined}
+          fogColor={renderMode3D ? sunState.fogColor : undefined}
+          turbidity={renderMode3D ? sunState.turbidity : undefined}
+          rayleigh={renderMode3D ? sunState.rayleigh : undefined}
+        />
+      ) : (
+        <>
+          {/* Metric 3D drafting grid at ground datum Y = 0 */}
+          <Grid
+            position={[0, 0, 0]}
+            args={[60, 60]}
+            cellSize={0.5}
+            cellThickness={0.5}
+            cellColor="#CCC8BC"
+            sectionSize={1}
+            sectionThickness={0.9}
+            sectionColor="#ABA698"
+            fadeDistance={48}
+            fadeStrength={1.2}
+            infiniteGrid
+          />
+
+          {shadowsEnabled && (
+            <mesh
+              position={[cx, -0.001, cz]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              receiveShadow
+            >
+              <planeGeometry args={[120, 120]} />
+              <shadowMaterial transparent opacity={0.14} />
+            </mesh>
+          )}
+        </>
+      )}
+
+      {/* Soft single-frame ground contact shadows in Render Mode (Normale & Alta only) */}
+      {renderMode3D && shadowsEnabled && (
+        <GroundContactShadows3D
+          cx={cx}
+          cz={cz}
+          scale={contactScale}
+          resolution={renderQuality3D === 'high' ? 512 : 256}
+        />
+      )}
+
+      {visibleFloors.map((floor) => (
+        <FloorGroup3D
+          key={floor.id}
+          floor={floor}
+          allFloors={floors}
+          extraSlabCutouts={extraSlabCutoutsByFloor.get(floor.id) ?? EMPTY_CUTOUTS}
+          isActiveFloor={floor.id === activeFloor.id}
+          showFloorplan={!walkMode3D && floor.id === activeFloor.id}
+          shadowsEnabled={shadowsEnabled}
+          orbitRef={orbitRef}
+        />
+      ))}
+
+      {/* Pitched gable roof, tympanums & PT flat ceilings (Auto in Walk mode, or ON) */}
+      {showRoofAndCeilings && structureLayer.visible && (
+        <RoofAndCeilings3D
+          floors={floors}
+          shadowsEnabled={shadowsEnabled}
+          layerOpacity={structureLayer.opacity}
+          xrayEnabled={xrayEnabled}
+          xrayOpacity={xrayOpacity}
+          xrayWireframe={xrayWireframe}
+        />
+      )}
+
+      {walkMode3D ? (
+        <FirstPersonControls
+          floors={floors}
+          onLockChange={onWalkLockChange}
+          onElevationChange={onWalkElevationChange}
+          isTakingSnapshotRef={isTakingSnapshotRef}
+        />
+      ) : (
+        <CameraController3D
+          visibleFloors={visibleFloors}
+          controlsRef={orbitRef}
+          savedTargetRef={savedTargetRef}
+          hasInitializedRef={hasInitializedRef}
+        />
+      )}
+    </>
+  );
+}
+
+const QUALITY_OPTIONS: { id: RenderQuality3D; label: string; title: string }[] = [
+  { id: 'eco', label: 'Eco', title: 'Massima fluidità: DPR 1x, ombre e antialias disattivati' },
+  { id: 'normal', label: 'Normale', title: 'Bilanciato (default): ombre morbide 1024px, DPR fino a 1.25x' },
+  { id: 'high', label: 'Alta', title: 'Alta definizione: ombre 2048px, DPR fino a 1.5x' },
+];
+
+const ROOF_MODE_OPTIONS: { id: RoofMode3D; label: string; title: string }[] = [
+  { id: 'auto', label: 'Auto', title: 'Auto: nascosto in Orbit, visibile in Prima Persona' },
+  { id: 'on', label: 'ON', title: 'Mostra sempre tetto, soffitti e ambiente esterno' },
+  { id: 'off', label: 'OFF', title: 'Nascondi sempre tetto e soffitti' },
+];
+
+export function Scene3D() {
+  const floors = useProjectStore((s) => s.project.floors);
+  const heatingLayerVisible = useProjectStore((s) => s.project.layers.heating.visible);
+  const toggleLayerVisibility = useProjectStore((s) => s.toggleLayerVisibility);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const activeFloor = useMemo(
+    () => floors.find((f) => f.id === activeFloorId) ?? floors[0]!,
+    [floors, activeFloorId],
+  );
+
+  const hasFloorplan = activeFloor.floorplan.dataUrl !== null;
+  const totalWalls = useMemo(
+    () => floors.reduce((acc, f) => acc + f.walls.length, 0),
+    [floors],
+  );
+  const totalRooms = useMemo(
+    () => floors.reduce((acc, f) => acc + f.rooms.length, 0),
+    [floors],
+  );
+  const hasMultipleFloors = floors.length > 1;
+
+  const selection = useUiStore((s) => s.selection);
+  const setSelection = useUiStore((s) => s.setSelection);
+  const xrayEnabled = useUiStore((s) => s.xrayEnabled);
+  const setXrayEnabled = useUiStore((s) => s.setXrayEnabled);
+  const xrayOpacity = useUiStore((s) => s.xrayOpacity);
+  const setXrayOpacity = useUiStore((s) => s.setXrayOpacity);
+  const xrayWireframe = useUiStore((s) => s.xrayWireframe);
+  const setXrayWireframe = useUiStore((s) => s.setXrayWireframe);
+  const showFloorplan3D = useUiStore((s) => s.showFloorplan3D);
+  const setShowFloorplan3D = useUiStore((s) => s.setShowFloorplan3D);
+  const showAllFloors3D = useUiStore((s) => s.showAllFloors3D);
+  const setShowAllFloors3D = useUiStore((s) => s.setShowAllFloors3D);
+  const transformMode3D = useUiStore((s) => s.transformMode3D);
+  const setTransformMode3D = useUiStore((s) => s.setTransformMode3D);
+  const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
+  const setCheckFurnitureClashes = useUiStore((s) => s.setCheckFurnitureClashes);
+  const showMepLabels3D = useUiStore((s) => s.showMepLabels3D);
+  const setShowMepLabels3D = useUiStore((s) => s.setShowMepLabels3D);
+  const highlightWallChases = useUiStore((s) => s.highlightWallChases);
+  const setHighlightWallChases = useUiStore((s) => s.setHighlightWallChases);
+  const showRadiant3D = useUiStore((s) => s.showRadiant3D);
+  const setShowRadiant3D = useUiStore((s) => s.setShowRadiant3D);
+  const renderQuality3D = useUiStore((s) => s.renderQuality3D);
+  const setRenderQuality3D = useUiStore((s) => s.setRenderQuality3D);
+  const roofMode3D = useUiStore((s) => s.roofMode3D);
+  const setRoofMode3D = useUiStore((s) => s.setRoofMode3D);
+  const renderMode3D = useUiStore((s) => s.renderMode3D);
+  const setRenderMode3D = useUiStore((s) => s.setRenderMode3D);
+  const renderSunTimeHours = useUiStore((s) => s.renderSunTimeHours);
+  const setRenderSunTimeHours = useUiStore((s) => s.setRenderSunTimeHours);
+  const renderIndoorLights = useUiStore((s) => s.renderIndoorLights);
+  const setRenderIndoorLights = useUiStore((s) => s.setRenderIndoorLights);
+  const activeConfigName = useUiStore(
+    (s) => s.configurations.find((c) => c.id === s.activeConfigId)?.name,
+  );
+  const notify = useUiStore((s) => s.notify);
+  const walkMode3D = useUiStore((s) => s.walkMode3D);
+  const enterWalkMode3D = useUiStore((s) => s.enterWalkMode3D);
+  const exitWalkMode3D = useUiStore((s) => s.exitWalkMode3D);
+  const hoveredDoorId = useUiStore((s) => s.hoveredDoorId);
+  const hoveredDoorOpen = useUiStore((s) =>
+    s.hoveredDoorId ? Boolean(s.openDoorIds[s.hoveredDoorId]) : false,
+  );
+  const toggleWalkDoor = useUiStore((s) => s.toggleWalkDoor);
+  const triggerResetCamera3D = useUiStore((s) => s.triggerResetCamera3D);
+
+  const hoveredDoorLabel = useMemo(() => {
+    if (!hoveredDoorId) return 'porta';
+    for (const floor of floors) {
+      const found = floor.openings.find((op) => op.id === hoveredDoorId);
+      if (found) return getInteractiveDoorLabel(found);
+    }
+    return 'porta';
+  }, [floors, hoveredDoorId]);
+
+  const captureRef = useRef<(() => string | null) | null>(null);
+  const isTakingSnapshotRef = useRef(false);
+  const [walkLocked, setWalkLocked] = useState(false);
+  const [walkFootZCm, setWalkFootZCm] = useState(0);
+
+  const handleWalkLockChange = useCallback((locked: boolean) => {
+    setWalkLocked(locked);
+  }, []);
+  const handleWalkElevationChange = useCallback((footZCm: number) => {
+    setWalkFootZCm(Math.round(footZCm));
+  }, []);
+
+  const handleCapturePng = useCallback(async () => {
+    const capture = captureRef.current;
+    if (!capture) return;
+    try {
+      const dataUrl = capture();
+      if (!dataUrl) {
+        notify('Impossibile acquisire lo scatto PNG.', 'error');
+        return;
+      }
+      // Release pointer lock before opening native Tauri save dialog so cursor stays usable without exiting Walk mode
+      if (isTauriRuntime() && document.pointerLockElement) {
+        isTakingSnapshotRef.current = true;
+        document.exitPointerLock();
+      }
+      const fileName = buildRenderSnapshotFileName(activeConfigName);
+      const saved = await savePngDataUrl(dataUrl, fileName);
+      if (saved) {
+        notify(`Foto PNG HD salvata (${fileName})`);
+      }
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Errore nel salvataggio dello scatto PNG.',
+        'error',
+      );
+    } finally {
+      isTakingSnapshotRef.current = false;
+    }
+  }, [activeConfigName, notify]);
+
+  useEffect(() => {
+    if (!walkMode3D) setWalkLocked(false);
+  }, [walkMode3D]);
+
+  useEffect(() => {
+    if (!walkMode3D) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyP' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      e.preventDefault();
+      void handleCapturePng();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [walkMode3D, handleCapturePng]);
+
+  const radiantActive3D = showRadiant3D && heatingLayerVisible;
+  const handleToggleRadiant3D = () => {
+    if (radiantActive3D) {
+      setShowRadiant3D(false);
+    } else {
+      if (!heatingLayerVisible) toggleLayerVisibility('heating');
+      setShowRadiant3D(true);
+    }
+  };
+
+  const handleSelectQuality = (next: RenderQuality3D) => {
+    const prevAntialias = renderQuality3D !== 'eco';
+    const nextAntialias = next !== 'eco';
+    if (prevAntialias !== nextAntialias) {
+      clearPbrTextureCache();
+    }
+    setRenderQuality3D(next);
+  };
+
+  const canvasDpr: number | [number, number] =
+    renderQuality3D === 'eco' ? 1 : renderQuality3D === 'high' ? [1, 1.5] : [1, 1.25];
+  const antialias = renderQuality3D !== 'eco';
+  const shadowsEnabled = renderQuality3D !== 'eco';
+
+  return (
+    <div
+      id="kantier-3d-viewport"
+      className="relative h-full w-full overflow-hidden bg-[#EAE8E1] select-none"
+    >
+      {walkMode3D ? (
+        <>
+          {/* Minimal First-Person Exit & Snapshot Controls */}
+          <div className="absolute right-3 top-3 z-30 flex items-center gap-1.5">
+            <span className="rounded-sm border border-canvas-borderStrong bg-canvas-surface/90 px-2 py-1 font-mono text-[10px] text-ink-primary shadow-sm">
+              Quota Z: {(walkFootZCm / 100).toFixed(2)} m
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleCapturePng();
+              }}
+              title="Scatta foto PNG ad alta risoluzione (tasto P)"
+              className="flex items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1 text-[11px] font-medium text-ink-primary shadow-sm hover:bg-canvas-panel transition-colors"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span>Scatta PNG</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                exitWalkMode3D();
+              }}
+              className="flex items-center gap-1.5 rounded-sm border border-ink-primary bg-ink-primary px-2.5 py-1 text-[11px] font-medium text-white shadow-sm hover:opacity-90 transition-opacity"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Esci da Cammina (Esc)</span>
+            </button>
+          </div>
+
+          {/* Minimal center sight dot when PointerLock is active */}
+          {walkLocked && (
+            <div
+              className={`pointer-events-none absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-150 ${
+                hoveredDoorId
+                  ? 'h-2.5 w-2.5 border-white bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)] ring-2 ring-sky-400/50'
+                  : 'h-1.5 w-1.5 border-white bg-ink-primary/80 shadow-sm'
+              }`}
+            />
+          )}
+
+          {/* Compact interactive door action button when targeting a door within 2.2 m */}
+          {hoveredDoorId && (
+            <div className="absolute bottom-14 left-1/2 z-30 -translate-x-1/2">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleWalkDoor(hoveredDoorId);
+                }}
+                className="flex items-center gap-2 rounded-sm border border-sky-400/85 bg-ink-primary/92 px-3.5 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-[2px] transition-colors hover:bg-sky-700"
+              >
+                <kbd className="rounded-sm border border-white/30 bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-sky-200">
+                  E
+                </kbd>
+                {hoveredDoorOpen ? (
+                  <DoorClosed className="h-3.5 w-3.5 text-sky-300" />
+                ) : (
+                  <DoorOpen className="h-3.5 w-3.5 text-sky-300" />
+                )}
+                <span>
+                  {hoveredDoorOpen ? 'Chiudi' : 'Apri'} {hoveredDoorLabel}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Clean bottom-center walk HUD */}
+          <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-sm border border-canvas-borderStrong bg-canvas-surface/92 px-3.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-sm">
+            {walkLocked
+              ? 'WASD / Frecce: muovi · Shift: veloce · Mouse: guarda · E / SX: apri/chiudi porta · P: scatta PNG · Esc: esci'
+              : 'Clicca nella vista 3D per agganciare il mouse · WASD / Frecce: muovi · E: porta · P: scatta PNG · Esc: esci'}
+          </div>
+        </>
+      ) : (
+        /* Compact Industrial 3D Viewport Control Bar */
+        <div className="absolute right-3 top-3 z-20 flex flex-wrap items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 shadow-sm">
+          {/* First-Person Walkthrough Button */}
+          <button
+            type="button"
+            onClick={enterWalkMode3D}
+            title="Entra in modalità Prima Persona (cammina nella casa e sali le scale)"
+            className="flex items-center gap-1.5 rounded-sm border border-ink-primary bg-ink-primary px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 transition-opacity"
+          >
+            <Footprints className="h-3.5 w-3.5" />
+            <span>Cammina</span>
+          </button>
+
+          {/* Integrated Offline Render Mode Toggle */}
+          <button
+            type="button"
+            onClick={() => setRenderMode3D(!renderMode3D)}
+            title="Attiva/Disattiva Modalità Render realistica (100% offline: ACES Filmic, cielo/sole, luci interne, riflessi procedurali)"
+            className={`flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              renderMode3D
+                ? 'border-amber-600 bg-amber-600 text-white hover:bg-amber-700'
+                : 'border-canvas-borderStrong bg-canvas-bg text-ink-primary hover:bg-canvas-panel'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Render</span>
+          </button>
+
+          {/* Render Mode Inline Controls: Time of Day & Indoor Lights */}
+          {renderMode3D && (
+            <>
+              <div
+                className="flex items-center gap-1.5 rounded-sm border border-canvas-border bg-canvas-panel px-2 py-0.5"
+                title="Ora del giorno: regola posizione del sole, colore del cielo e intensità"
+              >
+                {renderSunTimeHours >= 20 ? (
+                  <Moon className="h-3.5 w-3.5 text-indigo-600" />
+                ) : (
+                  <Sun className="h-3.5 w-3.5 text-amber-600" />
+                )}
+                <input
+                  type="range"
+                  min={6}
+                  max={21.5}
+                  step={0.25}
+                  value={renderSunTimeHours}
+                  onChange={(e) => setRenderSunTimeHours(Number(e.target.value))}
+                  aria-label="Ora del giorno"
+                  className="w-20 accent-amber-600"
+                />
+                <span className="w-9 text-right font-mono text-[10px] font-semibold text-ink-primary tabular-nums">
+                  {formatSunTime(renderSunTimeHours)}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRenderIndoorLights(!renderIndoorLights)}
+                title="Accendi/Spegni le luci interne reali (~3000K) sui punti luce"
+                className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  renderIndoorLights
+                    ? 'border-amber-400 bg-amber-50 text-amber-800'
+                    : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+                }`}
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+                <span>Luci interne</span>
+              </button>
+            </>
+          )}
+
+          {/* HD PNG Snapshot Button */}
+          <button
+            type="button"
+            onClick={() => void handleCapturePng()}
+            title="Scatta foto PNG ad alta risoluzione della vista 3D corrente"
+            className="flex items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-canvas-panel transition-colors"
+          >
+            <Camera className="h-3.5 w-3.5" />
+            <span>Scatta PNG</span>
+          </button>
+
+          {/* Multi-floor visibility switcher */}
+          {hasMultipleFloors && !renderMode3D && (
+            <div className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border">
+              <button
+                type="button"
+                onClick={() => setShowAllFloors3D(true)}
+                title="Mostra tutti i piani impilati in 3D"
+                className={`flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  showAllFloors3D
+                    ? 'bg-ink-primary text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Layers2 className="h-3 w-3" />
+                <span>Casa intera</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAllFloors3D(false)}
+                title="Isola solo il piano attivo in 3D"
+                className={`rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  !showAllFloors3D
+                    ? 'bg-ink-primary text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                Solo piano attivo
+              </button>
+            </div>
+          )}
+
+          {/* Roof & Ceilings Visibility Mode: Auto | ON | OFF */}
+          {!renderMode3D && (
+            <div
+              className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
+              title="Visibilità tetto a falde, soffitti e ambiente esterno"
+            >
+              <span className="flex items-center gap-1 px-1.5 font-mono text-[10px] text-ink-muted">
+                <Home className="h-3 w-3" />
+                <span>Tetto:</span>
+              </span>
+              {ROOF_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRoofMode3D(opt.id)}
+                  title={opt.title}
+                  className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                    roofMode3D === opt.id
+                      ? 'bg-ink-primary text-white'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!renderMode3D && (
+            <button
+              type="button"
+              onClick={() => setXrayEnabled(!xrayEnabled)}
+              title="Attiva/Disattiva modalità Raggi X (muri semitrasparenti + spigoli)"
+              className={`flex items-center gap-1.5 rounded-sm border px-2 py-1 text-[11px] font-medium transition-colors ${
+                xrayEnabled
+                  ? 'border-ink-primary bg-ink-primary text-white'
+                  : 'border-canvas-border bg-canvas-bg text-ink-primary hover:bg-canvas-panel'
+              }`}
+            >
+              <ScanEye className="h-3.5 w-3.5" />
+              <span>Raggi X</span>
+            </button>
+          )}
+
+          {!renderMode3D && xrayEnabled && (
+            <>
+              <div className="flex items-center gap-1.5 px-1">
+                <span className="font-mono text-[10px] text-ink-secondary">Opacità</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={xrayOpacity}
+                  onChange={(e) => setXrayOpacity(Number(e.target.value))}
+                  aria-label="Opacità Raggi X"
+                  className="w-16 accent-ink-primary"
+                />
+                <span className="w-7 text-right font-mono text-[10px] font-semibold text-ink-primary tabular-nums">
+                  {Math.round(xrayOpacity * 100)}%
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setXrayWireframe(!xrayWireframe)}
+                title="Mostra/Nascondi reticolo wireframe sulle facce"
+                className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] transition-colors ${
+                  xrayWireframe
+                    ? 'border-ink-primary bg-canvas-panel font-medium text-ink-primary'
+                    : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Grid3x3 className="h-3 w-3" />
+                <span>Wireframe</span>
+              </button>
+            </>
+          )}
+
+          {!renderMode3D && hasFloorplan && (
+            <button
+              type="button"
+              onClick={() => setShowFloorplan3D(!showFloorplan3D)}
+              title="Proietta la planimetria 2D del piano attivo sul pavimento 3D"
+              className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] transition-colors ${
+                showFloorplan3D
+                  ? 'border-canvas-borderStrong bg-canvas-panel font-medium text-ink-primary'
+                  : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              <MapIcon className="h-3 w-3" />
+              <span>Planimetria</span>
+            </button>
+          )}
+
+          {/* TransformControls mode toggle when a furniture item is selected */}
+          {selection?.kind === 'furniture' && (
+            <div className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border">
+              <button
+                type="button"
+                onClick={() => setTransformMode3D('translate')}
+                title="Sposta arredo in 3D"
+                className={`flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  transformMode3D === 'translate'
+                    ? 'bg-ink-primary text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Move className="h-3 w-3" />
+                <span>Sposta</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTransformMode3D('rotate')}
+                title="Ruota arredo in 3D"
+                className={`flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  transformMode3D === 'rotate'
+                    ? 'bg-ink-primary text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>Ruota</span>
+              </button>
+            </div>
+          )}
+
+          {!renderMode3D && (
+            <button
+              type="button"
+              onClick={handleToggleRadiant3D}
+              title="Mostra/Nascondi le serpentine del riscaldamento a pavimento in 3D (OFF di default per massime prestazioni)"
+              className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] transition-colors ${
+                radiantActive3D
+                  ? 'border-orange-400 bg-orange-50 font-medium text-orange-700'
+                  : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              <Flame className="h-3 w-3" />
+              <span>Radiante: {radiantActive3D ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
+
+          {/* 3D GPU Render Quality Switcher: Eco | Normale | Alta */}
+          <div
+            className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
+            title="Qualità rendering 3D"
+          >
+            <span className="flex items-center gap-1 px-1.5 font-mono text-[10px] text-ink-muted">
+              <Gauge className="h-3 w-3" />
+            </span>
+            {QUALITY_OPTIONS.map((q) => (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => handleSelectQuality(q.id)}
+                title={q.title}
+                className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  renderQuality3D === q.id
+                    ? 'bg-ink-primary text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+
+          {!renderMode3D && (
+            <>
+              <button
+                type="button"
+                onClick={() => setHighlightWallChases(!highlightWallChases)}
+                title="Evidenzia tracce da scavare a muro (arancio) vs corrugati a pavimento (blu) e LAN (ciano)"
+                className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] transition-colors ${
+                  highlightWallChases
+                    ? 'border-orange-500 bg-orange-50 font-semibold text-orange-700'
+                    : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Zap className="h-3 w-3" />
+                <span>Tracce muro</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowMepLabels3D(!showMepLabels3D)}
+                title="Mostra etichette quota Z e circuito al passaggio del mouse o selezione"
+                className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] transition-colors ${
+                  showMepLabels3D
+                    ? 'border-canvas-borderStrong bg-canvas-panel font-medium text-ink-primary'
+                    : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+                }`}
+              >
+                <Tag className="h-3 w-3" />
+                <span>Etichette Z</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCheckFurnitureClashes(!checkFurnitureClashes)}
+                title="Evidenzia interferenze tra arredi, impianti e porte"
+                className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] transition-colors ${
+                  checkFurnitureClashes
+                    ? 'border-amber-400 bg-amber-50 font-medium text-status-warn'
+                    : 'border-canvas-border bg-canvas-surface text-ink-muted hover:text-ink-primary'
+                }`}
+              >
+                <ShieldAlert className="h-3 w-3" />
+                <span>Clash</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={triggerResetCamera3D}
+            title="Reimposta camera isometrica sul progetto"
+            className="flex items-center gap-1 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-1 text-[11px] text-ink-primary hover:bg-canvas-panel transition-colors"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Isometrica</span>
+          </button>
+        </div>
+      )}
+
+      {!walkMode3D && totalWalls === 0 && totalRooms === 0 && (
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-sm border border-canvas-border bg-canvas-surface/90 px-3 py-1.5 text-[11px] text-ink-secondary">
+          Disegna muri o stanze nella vista <span className="font-mono font-semibold text-ink-primary">2D</span> o <span className="font-mono font-semibold text-ink-primary">Split</span> per vederli estrusi in tempo reale.
+        </div>
+      )}
+
+      {!walkMode3D && (
+        <div className="pointer-events-none absolute bottom-3 right-3 z-20 rounded-sm border border-canvas-border bg-canvas-surface/85 px-2.5 py-1 font-mono text-[10px] text-ink-secondary">
+          Tasto SX: Orbita · Tasto DX: Pan · Rotella: Zoom
+        </div>
+      )}
+
+      <Canvas
+        key={antialias ? 'gpu_aa' : 'gpu_eco'}
+        frameloop="demand"
+        shadows={shadowsEnabled}
+        dpr={canvasDpr}
+        gl={{
+          powerPreference: 'high-performance',
+          antialias,
+          preserveDrawingBuffer: false,
+        }}
+        camera={{ fov: 42, near: 0.05, far: 250, position: [14, 11, 14] }}
+        onPointerMissed={() => {
+          if (!useUiStore.getState().walkMode3D) setSelection(null);
+        }}
+      >
+        <ArchitecturalSceneContent
+          onWalkLockChange={handleWalkLockChange}
+          onWalkElevationChange={handleWalkElevationChange}
+          captureRef={captureRef}
+          isTakingSnapshotRef={isTakingSnapshotRef}
+        />
+      </Canvas>
+    </div>
+  );
+}

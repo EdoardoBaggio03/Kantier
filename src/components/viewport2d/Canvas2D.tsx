@@ -1,0 +1,3221 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Stage,
+  Layer,
+  Line,
+  Rect,
+  Circle,
+  Arc,
+  Text,
+  Group,
+} from 'react-konva';
+import type Konva from 'konva';
+import {
+  GhostFloorsLayer2D,
+  RadiantLayer2D,
+  StaticFloorplanLayer2D,
+  StaticGridLayer2D,
+} from '@/components/viewport2d/RadiantLayer2D';
+import {
+  RoomEditHandles2D,
+  type RoomEditPreviewState,
+} from '@/components/viewport2d/RoomEditHandles2D';
+import { useProjectStore } from '@/store/useProjectStore';
+import { useUiStore } from '@/store/useUiStore';
+import {
+  computeMagneticSnap,
+  computePolygonAreaSqm,
+  computeRoomVolumeCum,
+  distance2D,
+  findNearestWall,
+  formatLength,
+  getWallPolygon,
+  pointAtExactDistance,
+  projectPointOntoSegment,
+  wallAngleDeg,
+  wallAngleRad,
+  wallLength,
+  wallMidpoint,
+} from '@/engine/geometry';
+import { computeRoomLabelPoint } from '@/engine/roomGeometry';
+import {
+  LAYER_META,
+  MEP_MATERIAL_PRESETS,
+  MEP_NODE_PRESETS,
+  ROOM_TYPE_LABELS,
+} from '@/data/defaults';
+import { getFurniturePreset, resolveCanonicalPresetKey } from '@/data/furnitureCatalog';
+import {
+  buildOrthogonalRoutePoints,
+  detectFurnitureClashes,
+  findNearestMepNode2D,
+  findRoomAtPoint,
+  getSmartDefaultNodeZ,
+  snapMepNodeToWall,
+} from '@/engine/mepRouting';
+import { classifySegmentZone } from '@/engine/autoRouting';
+import type {
+  MepLayerId,
+  MepMaterialType,
+  MepNode,
+  Opening,
+  Point2D,
+  Point3D,
+  Wall,
+} from '@/types/project';
+import type { SnapKind } from '@/types/tools';
+
+interface CameraState {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+const MIN_SCALE = 0.08;
+const MAX_SCALE = 8;
+
+const ROOM_FILL_BY_TYPE: Record<string, string> = {
+  living: 'rgba(180, 174, 158, 0.20)',
+  kitchen: 'rgba(202, 138, 4, 0.14)',
+  bedroom: 'rgba(120, 113, 108, 0.18)',
+  bathroom: 'rgba(29, 78, 216, 0.14)',
+  hallway: 'rgba(148, 163, 184, 0.16)',
+  utility: 'rgba(100, 116, 139, 0.16)',
+};
+
+function getDefaultMaterialForLayer(layer: MepLayerId): MepMaterialType {
+  switch (layer) {
+    case 'electrical':
+      return 'corrugated_pvc_20';
+    case 'plumbing':
+      return 'multilayer_water_16';
+    case 'heating':
+      return 'heating_pex_16';
+    case 'gas':
+      return 'gas_copper_18';
+  }
+}
+
+function getMepNodeColor(node: Pick<MepNode, 'layer' | 'subtype'>): string {
+  if (node.subtype === 'water_hot') return '#DC2626';
+  if (node.subtype === 'drain' || node.subtype === 'drain_stack') return '#475569';
+  if (node.subtype === 'lan' || node.subtype === 'wifi_ap') return '#06B6D4';
+  if (node.subtype === 'tv_antenna') return '#7C3AED';
+  if (node.subtype === 'ev_charger') return '#0F766E';
+  return LAYER_META[node.layer].color;
+}
+
+/**
+ * Computes real 2D polygon vertices (in local cm, front = +d/2) for L/U sofas, L-desks and corner kitchen units.
+ */
+function getCustomFurniturePolygon2D(
+  presetKey: string | undefined,
+  w: number,
+  d: number,
+): number[] | null {
+  const key = resolveCanonicalPresetKey(presetKey);
+  const hw = w / 2;
+  const hd = d / 2;
+
+  if (key === 'sofa_l_left') {
+    const mainD = Math.min(95, d * 0.56);
+    const chaiseW = Math.min(100, w * 0.38);
+    const innerX = -hw + chaiseW;
+    const innerY = -hd + mainD;
+    return [-hw, -hd, hw, -hd, hw, innerY, innerX, innerY, innerX, hd, -hw, hd];
+  }
+  if (key === 'sofa_l_right' || key === 'sofa_corner') {
+    const mainD = Math.min(95, d * (key === 'sofa_corner' ? 0.42 : 0.56));
+    const chaiseW = Math.min(100, w * (key === 'sofa_corner' ? 0.42 : 0.38));
+    const innerX = hw - chaiseW;
+    const innerY = -hd + mainD;
+    return [-hw, -hd, hw, -hd, hw, hd, innerX, hd, innerX, innerY, -hw, innerY];
+  }
+  if (key === 'sofa_u') {
+    const wingW = Math.min(92, w * 0.3);
+    const innerY = -hd + Math.min(95, d * 0.54);
+    return [
+      -hw, -hd,
+      hw, -hd,
+      hw, hd,
+      hw - wingW, hd,
+      hw - wingW, innerY,
+      -hw + wingW, innerY,
+      -hw + wingW, hd,
+      -hw, hd,
+    ];
+  }
+  if (key === 'desk_l' || key === 'kitchen_corner') {
+    const wingDepth = Math.min(key === 'kitchen_corner' ? 60 : 70, d * 0.52);
+    const wingWidth = Math.min(key === 'kitchen_corner' ? 60 : 70, w * 0.48);
+    const innerX = hw - wingWidth;
+    const innerY = -hd + wingDepth;
+    return [-hw, -hd, hw, -hd, hw, hd, innerX, hd, innerX, innerY, -hw, innerY];
+  }
+  return null;
+}
+
+/**
+ * Pure vector CAD 2D symbol for MEP nodes (zero emoji).
+ * Oriented outward along `node.normal` when wall-snapped.
+ */
+const MepNodeSymbol2D = memo(function MepNodeSymbol2D({
+  node,
+  selected,
+  highlighted,
+  scale,
+  draggable,
+  onSelect,
+  onDragEnd,
+}: {
+  node: Pick<MepNode, 'id' | 'layer' | 'subtype' | 'position' | 'normal' | 'label' | 'lightStyle'>;
+  selected: boolean;
+  highlighted?: boolean;
+  scale: number;
+  draggable?: boolean;
+  onSelect?: () => void;
+  onDragEnd?: (pos: Point2D) => void;
+}) {
+  const color = selected ? '#0EA5E9' : getMepNodeColor(node);
+  const sw = Math.max(1.4 / scale, 1.3);
+  const r = Math.max(7.5 / scale, 7);
+  // Orient local +X along the wall normal when mounted on a wall
+  const rotDeg = node.normal ? (Math.atan2(node.normal.y, node.normal.x) * 180) / Math.PI : 0;
+
+  return (
+    <Group
+      x={node.position.x}
+      y={node.position.y}
+      rotation={rotDeg}
+      draggable={draggable}
+      onClick={(e) => {
+        if (!onSelect) return;
+        e.cancelBubble = true;
+        onSelect();
+      }}
+      onDragEnd={(e) => {
+        if (!onDragEnd) return;
+        onDragEnd({ x: e.target.x(), y: e.target.y() });
+      }}
+    >
+      {/* Selection / route target ring */}
+      {(selected || highlighted) && (
+        <Circle
+          radius={r * 1.75}
+          stroke={selected ? '#0EA5E9' : '#EA580C'}
+          strokeWidth={sw * 1.2}
+          dash={[3 / scale, 2 / scale]}
+          listening={false}
+        />
+      )}
+
+      {/* Invisible comfortable click hit area */}
+      <Circle radius={r * 1.5} fill="rgba(0,0,0,0.001)" />
+
+      {/* 503 Socket: CAD semicircle + perpendicular stem */}
+      {node.subtype === 'socket_503' && (
+        <>
+          <Line points={[0, 0, r * 0.65, 0]} stroke={color} strokeWidth={sw} />
+          <Arc
+            x={r * 1.15}
+            y={0}
+            innerRadius={0}
+            outerRadius={r * 0.65}
+            angle={180}
+            rotation={90}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+        </>
+      )}
+
+      {/* Switch: CAD circle + angled flag */}
+      {node.subtype === 'switch' && (
+        <>
+          <Circle
+            x={r * 0.6}
+            y={0}
+            radius={r * 0.48}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Line
+            points={[r * 0.9, -r * 0.3, r * 1.65, -r * 0.95, r * 1.9, -r * 0.6]}
+            stroke={color}
+            strokeWidth={sw}
+          />
+        </>
+      )}
+
+      {/* Main Electrical Panel */}
+      {node.subtype === 'panel' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.1}
+            width={r * 1.0}
+            height={r * 2.2}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+          <Line
+            points={[0, -r * 1.1, r * 1.0, r * 1.1]}
+            stroke={color}
+            strokeWidth={sw}
+          />
+        </>
+      )}
+
+      {/* Junction Box: square with diagonal cross */}
+      {node.subtype === 'junction_box' && (
+        <>
+          <Rect
+            x={-r * 0.65}
+            y={-r * 0.65}
+            width={r * 1.3}
+            height={r * 1.3}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Line
+            points={[-r * 0.65, -r * 0.65, r * 0.65, r * 0.65]}
+            stroke={color}
+            strokeWidth={sw * 0.8}
+          />
+          <Line
+            points={[-r * 0.65, r * 0.65, r * 0.65, -r * 0.65]}
+            stroke={color}
+            strokeWidth={sw * 0.8}
+          />
+        </>
+      )}
+
+      {/* Light Point: classic CAD X-circle (with ring for pendant, inner dot for spot) */}
+      {node.subtype === 'light_point' && (
+        <>
+          {node.lightStyle === 'pendant' && (
+            <Circle
+              radius={r * 1.18}
+              stroke={color}
+              strokeWidth={sw * 0.85}
+              dash={[2.5 / scale, 2 / scale]}
+            />
+          )}
+          <Circle
+            radius={node.lightStyle === 'spot' ? r * 0.62 : r * 0.85}
+            fill="#FEF9C3"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Line
+            points={[-r * 0.55, -r * 0.55, r * 0.55, r * 0.55]}
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Line
+            points={[-r * 0.55, r * 0.55, r * 0.55, -r * 0.55]}
+            stroke={color}
+            strokeWidth={sw}
+          />
+        </>
+      )}
+
+      {/* Data / LAN RJ45: CAD triangle */}
+      {node.subtype === 'lan' && (
+        <Line
+          points={[0, -r * 0.7, r * 1.25, 0, 0, r * 0.7]}
+          closed
+          fill="#FFFFFF"
+          stroke={color}
+          strokeWidth={sw}
+        />
+      )}
+
+      {/* Wi-Fi Access Point (PoE): cyan CAD concentric wireless arcs + emitter dot */}
+      {node.subtype === 'wifi_ap' && (
+        <>
+          <Circle
+            x={0}
+            y={0}
+            radius={r * 1.05}
+            fill="#ECFEFF"
+            stroke={color}
+            strokeWidth={sw * 0.9}
+          />
+          <Arc
+            x={0}
+            y={r * 0.35}
+            innerRadius={r * 0.4}
+            outerRadius={r * 0.4}
+            angle={90}
+            rotation={225}
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+          <Arc
+            x={0}
+            y={r * 0.35}
+            innerRadius={r * 0.75}
+            outerRadius={r * 0.75}
+            angle={90}
+            rotation={225}
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+          <Arc
+            x={0}
+            y={r * 0.35}
+            innerRadius={r * 1.1}
+            outerRadius={r * 1.1}
+            angle={90}
+            rotation={225}
+            stroke={color}
+            strokeWidth={sw * 1.1}
+          />
+          <Circle x={0} y={r * 0.38} radius={r * 0.22} fill={color} />
+        </>
+      )}
+
+      {/* TV Antenna Coaxial: purple coaxial concentric circles */}
+      {node.subtype === 'tv_antenna' && (
+        <>
+          <Line points={[0, 0, r * 0.55, 0]} stroke={color} strokeWidth={sw} />
+          <Circle x={r * 1.05} y={0} radius={r * 0.6} fill="#FFFFFF" stroke={color} strokeWidth={sw} />
+          <Circle x={r * 1.05} y={0} radius={r * 0.22} fill={color} />
+        </>
+      )}
+
+      {/* EV Charger / Wallbox 6/10 mm² CAD Symbol */}
+      {node.subtype === 'ev_charger' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.0}
+            width={r * 1.5}
+            height={r * 2.0}
+            fill="#CCFBF1"
+            stroke={color}
+            strokeWidth={sw * 1.3}
+          />
+          <Line
+            points={[r * 0.85, -r * 0.6, r * 0.45, 0, r * 0.85, 0, r * 0.55, r * 0.6]}
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+        </>
+      )}
+
+      {/* Induction Hob 6mm² Dedicated Point: heavy square with 4 dots */}
+      {node.subtype === 'induction_hob' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 0.85}
+            width={r * 1.5}
+            height={r * 1.7}
+            fill="#EFF6FF"
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+          {[
+            [r * 0.45, -r * 0.35],
+            [r * 1.05, -r * 0.35],
+            [r * 0.45, r * 0.35],
+            [r * 1.05, r * 0.35],
+          ].map(([cx, cy], i) => (
+            <Circle key={i} x={cx!} y={cy!} radius={r * 0.16} fill={color} />
+          ))}
+        </>
+      )}
+
+      {/* Dedicated Appliance Point: boxed semicircle socket */}
+      {node.subtype === 'appliance_point' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 0.75}
+            width={r * 1.3}
+            height={r * 1.5}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Circle x={r * 0.65} y={0} radius={r * 0.36} fill={color} />
+        </>
+      )}
+
+      {/* Electric Shutter Switch: box with up/down triangles */}
+      {node.subtype === 'shutter_switch' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 0.85}
+            width={r * 1.25}
+            height={r * 1.7}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Line
+            points={[r * 0.3, -r * 0.15, r * 0.62, -r * 0.6, r * 0.95, -r * 0.15]}
+            closed
+            fill={color}
+          />
+          <Line
+            points={[r * 0.3, r * 0.15, r * 0.62, r * 0.6, r * 0.95, r * 0.15]}
+            closed
+            fill={color}
+          />
+        </>
+      )}
+
+      {/* Thermostat: square with horizontal thermometer bar */}
+      {node.subtype === 'thermostat' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 0.75}
+            width={r * 1.4}
+            height={r * 1.5}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Rect x={r * 0.25} y={-r * 0.42} width={r * 0.9} height={r * 0.48} fill={color} />
+        </>
+      )}
+
+      {/* Video Intercom: tall panel with screen */}
+      {node.subtype === 'intercom' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.0}
+            width={r * 1.2}
+            height={r * 2.0}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw * 1.1}
+          />
+          <Rect x={r * 0.2} y={-r * 0.7} width={r * 0.8} height={r * 0.85} fill="#1E293B" />
+        </>
+      )}
+
+      {/* Heat Pump Indoor Unit (Pompa di Calore) */}
+      {node.subtype === 'heat_pump' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.6}
+            width={r * 2.4}
+            height={r * 3.2}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw * 1.3}
+          />
+          <Line
+            points={[0, -r * 1.6, r * 2.4, r * 1.6]}
+            stroke={color}
+            strokeWidth={sw * 0.85}
+          />
+          <Circle x={r * 1.2} y={0} radius={r * 0.6} fill="#FFFFFF" stroke={color} strokeWidth={sw} />
+        </>
+      )}
+
+      {/* AC Split Indoor Unit */}
+      {node.subtype === 'ac_split' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 2.1}
+            width={r * 0.95}
+            height={r * 4.2}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw * 1.1}
+          />
+          <Line
+            points={[r * 0.55, -r * 1.6, r * 0.55, r * 1.6]}
+            stroke={color}
+            strokeWidth={sw * 0.85}
+            dash={[3 / scale, 2 / scale]}
+          />
+        </>
+      )}
+
+      {/* Underfloor Heating Manifold */}
+      {node.subtype === 'floor_manifold' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.8}
+            width={r * 0.95}
+            height={r * 3.6}
+            fill="#FFF7ED"
+            stroke={color}
+            strokeWidth={sw * 1.1}
+          />
+          {[-1.2, -0.6, 0, 0.6, 1.2].map((k) => (
+            <Line
+              key={k}
+              points={[r * 0.35, r * k, r * 1.2, r * k]}
+              stroke={color}
+              strokeWidth={sw * 0.8}
+            />
+          ))}
+        </>
+      )}
+
+      {/* Main Vertical Drain Stack Ø110 */}
+      {node.subtype === 'drain_stack' && (
+        <>
+          <Circle
+            x={node.normal ? r * 0.65 : 0}
+            y={0}
+            radius={Math.max(5.5, r * 0.9)}
+            fill="#E2E8F0"
+            stroke={color}
+            strokeWidth={sw * 1.4}
+          />
+          <Circle
+            x={node.normal ? r * 0.65 : 0}
+            y={0}
+            radius={Math.max(2.6, r * 0.42)}
+            fill={color}
+          />
+        </>
+      )}
+
+      {/* Wall-hung Boiler */}
+      {node.subtype === 'boiler' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.25}
+            width={r * 1.5}
+            height={r * 2.5}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+          <Circle
+            x={r * 0.75}
+            y={0}
+            radius={r * 0.45}
+            stroke={color}
+            strokeWidth={sw}
+          />
+        </>
+      )}
+
+      {/* Radiator: ribbed rectangle */}
+      {node.subtype === 'radiator' && (
+        <>
+          <Rect
+            x={r * 0.2}
+            y={-r * 1.8}
+            width={r * 0.7}
+            height={r * 3.6}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          {[-1.2, -0.6, 0, 0.6, 1.2].map((k) => (
+            <Line
+              key={k}
+              points={[r * 0.2, r * k, r * 0.9, r * k]}
+              stroke={color}
+              strokeWidth={sw * 0.7}
+            />
+          ))}
+        </>
+      )}
+
+      {/* Manifold */}
+      {node.subtype === 'manifold' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 1.1}
+            width={r * 0.85}
+            height={r * 2.2}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Line points={[r * 0.42, -r * 0.6, r * 1.15, -r * 0.6]} stroke={color} strokeWidth={sw} />
+          <Line points={[r * 0.42, 0, r * 1.15, 0]} stroke={color} strokeWidth={sw} />
+          <Line points={[r * 0.42, r * 0.6, r * 1.15, r * 0.6]} stroke={color} strokeWidth={sw} />
+        </>
+      )}
+
+      {/* Plumbing Cold / Hot / Drain */}
+      {(node.subtype === 'water_cold' ||
+        node.subtype === 'water_hot' ||
+        node.subtype === 'drain') && (
+        <>
+          <Circle
+            x={r * 0.55}
+            y={0}
+            radius={r * 0.65}
+            fill="#FFFFFF"
+            stroke={color}
+            strokeWidth={sw}
+          />
+          <Circle x={r * 0.55} y={0} radius={r * 0.24} fill={color} />
+        </>
+      )}
+
+      {/* Gas Meter */}
+      {node.subtype === 'gas_meter' && (
+        <>
+          <Rect
+            x={0}
+            y={-r * 0.9}
+            width={r * 1.3}
+            height={r * 1.8}
+            fill="#FEF9C3"
+            stroke={color}
+            strokeWidth={sw * 1.2}
+          />
+          <Circle x={r * 0.65} y={0} radius={r * 0.35} stroke={color} strokeWidth={sw} />
+        </>
+      )}
+
+      {/* Gas Shutoff Valve: CAD bowtie symbol */}
+      {node.subtype === 'gas_valve' && (
+        <Line
+          points={[
+            r * 0.2,
+            -r * 0.7,
+            r * 1.2,
+            r * 0.7,
+            r * 1.2,
+            -r * 0.7,
+            r * 0.2,
+            r * 0.7,
+          ]}
+          closed
+          fill="#FEF9C3"
+          stroke={color}
+          strokeWidth={sw}
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+        />
+      )}
+    </Group>
+  );
+});
+
+const OpeningSymbol2D = memo(function OpeningSymbol2D({
+  opening,
+  wall,
+  selected,
+  scale,
+  onSelect,
+  onDragOffset,
+}: {
+  opening: Opening;
+  wall: Wall;
+  selected: boolean;
+  scale: number;
+  onSelect: () => void;
+  onDragOffset: (nextOffset: number) => void;
+}) {
+  const len = wallLength(wall);
+  if (len < 1) return null;
+  const angleDeg = wallAngleDeg(wall);
+  const angleRad = wallAngleRad(wall);
+  const ux = Math.cos(angleRad);
+  const uy = Math.sin(angleRad);
+
+  const cx = wall.start.x + ux * opening.offsetFromStart;
+  const cy = wall.start.y + uy * opening.offsetFromStart;
+  const halfW = opening.width / 2;
+  const halfT = wall.thickness / 2;
+  const strokeW = Math.max(1 / scale, 1.2);
+
+  const isDoor = opening.type === 'door' || opening.type === 'french_door';
+  const hingeLeft =
+    opening.swingDirection === 'left_in' || opening.swingDirection === 'left_out';
+  const swingIn =
+    opening.swingDirection === 'left_in' || opening.swingDirection === 'right_in';
+
+  const hingeX = hingeLeft ? -halfW : halfW;
+  const hingeY = swingIn ? halfT : -halfT;
+  const leafTipY = swingIn ? halfT + opening.width : -halfT - opening.width;
+
+  // Arc rotation in local wall coordinates (Konva Arc sweeps clockwise from rotation angle)
+  let arcRotation = 0;
+  if (hingeLeft && swingIn) arcRotation = 0;
+  if (hingeLeft && !swingIn) arcRotation = 270;
+  if (!hingeLeft && swingIn) arcRotation = 90;
+  if (!hingeLeft && !swingIn) arcRotation = 180;
+
+  return (
+    <Group
+      x={cx}
+      y={cy}
+      rotation={angleDeg}
+      draggable
+      dragBoundFunc={(pos) => pos}
+      onClick={(e) => {
+        e.cancelBubble = true;
+        onSelect();
+      }}
+      onDragMove={(e) => {
+        const node = e.target;
+        const proj = projectPointOntoSegment(
+          { x: node.x(), y: node.y() },
+          wall.start,
+          wall.end,
+        );
+        const clamped = Math.max(
+          halfW,
+          Math.min(Math.max(halfW, len - halfW), proj.offsetFromStart),
+        );
+        const snappedX = wall.start.x + ux * clamped;
+        const snappedY = wall.start.y + uy * clamped;
+        node.position({ x: snappedX, y: snappedY });
+      }}
+      onDragEnd={(e) => {
+        const node = e.target;
+        const proj = projectPointOntoSegment(
+          { x: node.x(), y: node.y() },
+          wall.start,
+          wall.end,
+        );
+        const clamped = Math.max(
+          halfW,
+          Math.min(Math.max(halfW, len - halfW), Math.round(proj.offsetFromStart)),
+        );
+        onDragOffset(clamped);
+      }}
+    >
+      {/* Clear opening break cutting through the wall */}
+      <Rect
+        x={-halfW}
+        y={-halfT - 1}
+        width={opening.width}
+        height={wall.thickness + 2}
+        fill="#F4F3EF"
+        stroke={selected ? '#0284C7' : '#373A36'}
+        strokeWidth={selected ? strokeW * 1.8 : strokeW * 0.8}
+      />
+
+      {/* Jamb end caps */}
+      <Line
+        points={[-halfW, -halfT, -halfW, halfT]}
+        stroke={selected ? '#0284C7' : '#1E1F1D'}
+        strokeWidth={strokeW * 1.4}
+      />
+      <Line
+        points={[halfW, -halfT, halfW, halfT]}
+        stroke={selected ? '#0284C7' : '#1E1F1D'}
+        strokeWidth={strokeW * 1.4}
+      />
+
+      {/* Window glazing lines */}
+      {!isDoor && (
+        <>
+          <Line
+            points={[-halfW, -2.5, halfW, -2.5]}
+            stroke={selected ? '#0284C7' : '#0284C7'}
+            strokeWidth={strokeW * 1.2}
+          />
+          <Line
+            points={[-halfW, 2.5, halfW, 2.5]}
+            stroke={selected ? '#0284C7' : '#0284C7'}
+            strokeWidth={strokeW * 1.2}
+          />
+        </>
+      )}
+
+      {/* Door leaf and 90° architectural swing arc */}
+      {isDoor && (
+        <>
+          <Line
+            points={[hingeX, hingeY, hingeX, leafTipY]}
+            stroke={selected ? '#0284C7' : '#1E1F1D'}
+            strokeWidth={strokeW * 1.6}
+          />
+          <Arc
+            x={hingeX}
+            y={hingeY}
+            innerRadius={opening.width}
+            outerRadius={opening.width}
+            angle={90}
+            rotation={arcRotation}
+            stroke={selected ? '#0284C7' : '#7E8078'}
+            strokeWidth={strokeW}
+            dash={[4 / scale, 3 / scale]}
+            listening={false}
+          />
+          {opening.type === 'french_door' && (
+            <Line
+              points={[-halfW, 0, halfW, 0]}
+              stroke="#0284C7"
+              strokeWidth={strokeW}
+              listening={false}
+            />
+          )}
+        </>
+      )}
+    </Group>
+  );
+});
+
+export function Canvas2D() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<Konva.Stage | null>(null);
+  const cursorRafRef = useRef<number | null>(null);
+  const pendingCursorRef = useRef<{ pt: Point2D; snap: SnapKind } | null>(null);
+
+  const floors = useProjectStore((s) => s.project.floors);
+  const layers = useProjectStore((s) => s.project.layers);
+  const unit = useProjectStore((s) => s.project.meta.unit);
+  const addWall = useProjectStore((s) => s.addWall);
+  const updateWall = useProjectStore((s) => s.updateWall);
+  const addOpening = useProjectStore((s) => s.addOpening);
+  const updateOpening = useProjectStore((s) => s.updateOpening);
+  const addRoom = useProjectStore((s) => s.addRoom);
+  const updateRoom = useProjectStore((s) => s.updateRoom);
+  const addMepNode = useProjectStore((s) => s.addMepNode);
+  const updateMepNode = useProjectStore((s) => s.updateMepNode);
+  const addMepRoute = useProjectStore((s) => s.addMepRoute);
+  const addFurniture = useProjectStore((s) => s.addFurniture);
+  const updateFurniture = useProjectStore((s) => s.updateFurniture);
+  const setFloorplan = useProjectStore((s) => s.setFloorplan);
+  const toggleLayerVisibility = useProjectStore((s) => s.toggleLayerVisibility);
+
+  const activeTool = useUiStore((s) => s.activeTool);
+  const setActiveTool = useUiStore((s) => s.setActiveTool);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const showGhostFloor2D = useUiStore((s) => s.showGhostFloor2D);
+  const setShowGhostFloor2D = useUiStore((s) => s.setShowGhostFloor2D);
+  const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
+  const highlightWallChases = useUiStore((s) => s.highlightWallChases);
+  const setHighlightWallChases = useUiStore((s) => s.setHighlightWallChases);
+  const selection = useUiStore((s) => s.selection);
+
+  const activeFloor = useMemo(
+    () => floors.find((f) => f.id === activeFloorId) ?? floors[0]!,
+    [floors, activeFloorId],
+  );
+  const ghostFloors = useMemo(
+    () => floors.filter((f) => f.id !== activeFloor.id),
+    [floors, activeFloor.id],
+  );
+  // Stairs rising UP into the active floor from the floor below (rendered as GIÙ arrival/void on P1)
+  const incomingStairsFromBelow = useMemo(() => {
+    if (activeFloor.elevationCm <= 0) return [];
+    return floors
+      .filter((f) => f.elevationCm < activeFloor.elevationCm)
+      .flatMap((f) =>
+        (f.stairs ?? []).filter(
+          (st) => Math.abs(f.elevationCm + st.totalRiseCm - activeFloor.elevationCm) <= 40,
+        ),
+      );
+  }, [floors, activeFloor.elevationCm]);
+  const { heatingRoutes, nonHeatingRoutes } = useMemo(() => {
+    const heat: typeof activeFloor.mepRoutes = [];
+    const rest: typeof activeFloor.mepRoutes = [];
+    for (const r of activeFloor.mepRoutes) {
+      if (r.layer === 'heating') heat.push(r);
+      else rest.push(r);
+    }
+    return { heatingRoutes: heat, nonHeatingRoutes: rest };
+  }, [activeFloor.mepRoutes]);
+  const clashingFurnitureIds = useMemo(() => {
+    if (!checkFurnitureClashes || activeFloor.furniture.length === 0) return new Set<string>();
+    return detectFurnitureClashes(activeFloor).clashingFurnitureIds;
+  }, [checkFurnitureClashes, activeFloor]);
+  const setSelection = useUiStore((s) => s.setSelection);
+  const snap = useUiStore((s) => s.snap);
+  const draft = useUiStore((s) => s.draft);
+  const setCursorFeedback = useUiStore((s) => s.setCursorFeedback);
+  const setZoomPercent = useUiStore((s) => s.setZoomPercent);
+  const resetViewCounter = useUiStore((s) => s.resetViewCounter);
+  const setPendingCalibration = useUiStore((s) => s.setPendingCalibration);
+  const notify = useUiStore((s) => s.notify);
+
+  const [size, setSize] = useState({ width: 900, height: 600 });
+  const [camera, setCamera] = useState<CameraState>({ x: 180, y: 120, scale: 0.85 });
+
+  // Panning state (middle mouse button OR Space + left mouse button)
+  const [spacePressed, setSpacePressed] = useState(false);
+  const panRef = useRef<{
+    active: boolean;
+    startClientX: number;
+    startClientY: number;
+    originCamX: number;
+    originCamY: number;
+  }>({ active: false, startClientX: 0, startClientY: 0, originCamX: 0, originCamY: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+
+  // Interactive drafting state
+  const [wallAnchor, setWallAnchor] = useState<Point2D | null>(null);
+  const [typedLength, setTypedLength] = useState('');
+  const [roomPoints, setRoomPoints] = useState<Point2D[]>([]);
+  const [calibrateStart, setCalibrateStart] = useState<Point2D | null>(null);
+  const [measureSegment, setMeasureSegment] = useState<{
+    start: Point2D;
+    end: Point2D | null;
+  } | null>(null);
+  const [routeStartNodeId, setRouteStartNodeId] = useState<string | null>(null);
+  const [hoveredMepNodeId, setHoveredMepNodeId] = useState<string | null>(null);
+  const [routePolylinePts, setRoutePolylinePts] = useState<Point3D[]>([]);
+  const [mepNodePreview, setMepNodePreview] = useState<{
+    position: Point3D;
+    wallId?: string;
+    normal?: Point2D;
+    roomName?: string;
+  } | null>(null);
+
+  const [hoverPoint, setHoverPoint] = useState<Point2D | null>(null);
+  const [hoverSnapKind, setHoverSnapKind] = useState<SnapKind>('none');
+  const [openingPreview, setOpeningPreview] = useState<{
+    wall: Wall;
+    offsetFromStart: number;
+  } | null>(null);
+  const [roomEditPreview, setRoomEditPreview] = useState<RoomEditPreviewState | null>(null);
+
+  useEffect(() => {
+    setRoomEditPreview(null);
+  }, [selection?.kind, selection?.id, activeTool, activeFloor.id]);
+
+  // Floorplan HTMLImageElement loader
+  const [floorplanImg, setFloorplanImg] = useState<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!activeFloor.floorplan.dataUrl) {
+      setFloorplanImg(null);
+      return;
+    }
+    const img = new window.Image();
+    img.onload = () => setFloorplanImg(img);
+    img.src = activeFloor.floorplan.dataUrl;
+  }, [activeFloor.floorplan.dataUrl]);
+
+  // Responsive container ResizeObserver
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setSize({ width: Math.floor(rect.width), height: Math.floor(rect.height) });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Sync zoom percentage to status bar
+  useEffect(() => {
+    setZoomPercent(Math.round(camera.scale * 100));
+  }, [camera.scale, setZoomPercent]);
+
+  // Auto-fit once on initial mount when geometry exists, and whenever resetViewCounter increments
+  const initialFitDoneRef = useRef(false);
+  useEffect(() => {
+    const hasGeometry =
+      activeFloor.walls.length > 0 ||
+      activeFloor.rooms.length > 0 ||
+      activeFloor.floorplan.naturalWidth > 0;
+
+    if (resetViewCounter === 0 && (initialFitDoneRef.current || !hasGeometry)) {
+      return;
+    }
+    if (size.width <= 100 || size.height <= 100) return;
+    initialFitDoneRef.current = true;
+
+    const allPts: Point2D[] = [];
+    for (const w of activeFloor.walls) {
+      allPts.push(w.start, w.end);
+    }
+    for (const r of activeFloor.rooms) {
+      allPts.push(...r.points);
+    }
+    if (allPts.length === 0 && activeFloor.floorplan.dataUrl && activeFloor.floorplan.naturalWidth > 0) {
+      const fw = (activeFloor.floorplan.naturalWidth / activeFloor.floorplan.pixelsPerMeter) * 100;
+      const fh = (activeFloor.floorplan.naturalHeight / activeFloor.floorplan.pixelsPerMeter) * 100;
+      allPts.push(
+        { x: activeFloor.floorplan.offsetX, y: activeFloor.floorplan.offsetY },
+        { x: activeFloor.floorplan.offsetX + fw, y: activeFloor.floorplan.offsetY + fh },
+      );
+    }
+
+    if (allPts.length === 0) {
+      setCamera({ x: size.width * 0.2, y: size.height * 0.2, scale: 0.85 });
+      return;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of allPts) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+    const bw = Math.max(200, maxX - minX);
+    const bh = Math.max(200, maxY - minY);
+    const padding = 90;
+    const nextScale = Math.max(
+      MIN_SCALE,
+      Math.min(2.5, Math.min((size.width - padding) / bw, (size.height - padding) / bh)),
+    );
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    setCamera({
+      scale: nextScale,
+      x: size.width / 2 - cx * nextScale,
+      y: size.height / 2 - cy * nextScale,
+    });
+  }, [resetViewCounter, size.width, size.height, activeFloor.walls, activeFloor.rooms, activeFloor.floorplan]);
+
+  // Clear in-progress drafting when switching tools
+  useEffect(() => {
+    setWallAnchor(null);
+    setTypedLength('');
+    setRoomPoints([]);
+    setCalibrateStart(null);
+    setMeasureSegment(null);
+    setOpeningPreview(null);
+    setRouteStartNodeId(null);
+    setHoveredMepNodeId(null);
+    setRoutePolylinePts([]);
+    setMepNodePreview(null);
+  }, [activeTool, draft.mepRouteMode]);
+
+  // Keyboard handling for Space pan, Escape cancel, Enter confirm, and direct wall length entry
+  useEffect(() => {
+    const isEditingInput = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (useUiStore.getState().walkMode3D) return;
+      if (isEditingInput(e.target)) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setWallAnchor(null);
+        setTypedLength('');
+        setRoomPoints([]);
+        setCalibrateStart(null);
+        setMeasureSegment(null);
+        setRouteStartNodeId(null);
+        setRoutePolylinePts([]);
+        if (activeTool !== 'select') {
+          setActiveTool('select');
+        } else {
+          setSelection(null);
+        }
+        return;
+      }
+
+      // Direct keyboard numeric length input while drawing a wall
+      if (activeTool === 'wall' && wallAnchor) {
+        if (/^[0-9.,]$/.test(e.key)) {
+          e.preventDefault();
+          setTypedLength((prev) => (prev.length < 8 ? prev + e.key : prev));
+          return;
+        }
+        if (e.key === 'Backspace' && typedLength.length > 0) {
+          e.preventDefault();
+          setTypedLength((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (e.key === 'Enter' && typedLength.length > 0) {
+          e.preventDefault();
+          const parsed = Number(typedLength.replace(',', '.'));
+          if (Number.isFinite(parsed) && parsed >= 5) {
+            const distCm = unit === 'm' ? parsed * 100 : parsed;
+            const dirTarget = hoverPoint ?? { x: wallAnchor.x + 100, y: wallAnchor.y };
+            const endPt = pointAtExactDistance(wallAnchor, dirTarget, distCm, snap.enabled && snap.ortho);
+            const id = addWall({
+              start: wallAnchor,
+              end: endPt,
+              thickness: draft.wallThicknessCm,
+              height: draft.wallHeightCm,
+              type: draft.wallType,
+            });
+            setSelection({ kind: 'wall', id });
+            setWallAnchor(endPt);
+            setTypedLength('');
+          }
+          return;
+        }
+      }
+
+      // Close room polygon with Enter
+      if (activeTool === 'room' && e.key === 'Enter' && roomPoints.length >= 3) {
+        e.preventDefault();
+        const nextIndex = activeFloor.rooms.length + 1;
+        const id = addRoom({
+          name: `${ROOM_TYPE_LABELS[draft.roomType]} ${nextIndex}`,
+          type: draft.roomType,
+          points: roomPoints,
+          ceilingHeight: draft.roomCeilingCm,
+        });
+        setSelection({ kind: 'room', id });
+        setRoomPoints([]);
+        notify('Stanza creata con calcolo automatico area e volume.');
+        return;
+      }
+
+      // Finish manual MEP route polyline with Enter
+      if (
+        activeTool === 'mep_route' &&
+        draft.mepRouteMode === 'polyline' &&
+        e.key === 'Enter' &&
+        routePolylinePts.length >= 2
+      ) {
+        e.preventDefault();
+        const id = addMepRoute({
+          layer: draft.mepRouteLayer,
+          materialType: draft.mepRouteMaterial,
+          diameterMm: draft.mepRouteDiameterMm,
+          points: routePolylinePts,
+          circuit: draft.mepRouteCircuit || undefined,
+        });
+        setSelection({ kind: 'mep_route', id });
+        setRoutePolylinePts([]);
+        notify('Traccia impianto salvata.');
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePressed(false);
+        panRef.current.active = false;
+        setIsPanning(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    activeTool,
+    wallAnchor,
+    typedLength,
+    hoverPoint,
+    snap.enabled,
+    snap.ortho,
+    draft,
+    roomPoints,
+    unit,
+    activeFloor.rooms.length,
+    addWall,
+    addRoom,
+    addMepRoute,
+    routePolylinePts,
+    setActiveTool,
+    setSelection,
+    notify,
+  ]);
+
+  const screenToWorld = (screenX: number, screenY: number): Point2D => ({
+    x: (screenX - camera.x) / camera.scale,
+    y: (screenY - camera.y) / camera.scale,
+  });
+
+  // Mouse-wheel zoom centered strictly on cursor position
+  const handleWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
+    e.evt.preventDefault();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const pointer = stage.getPointerPosition();
+    if (!pointer) return;
+
+    const oldScale = camera.scale;
+    const zoomFactor = 1.12;
+    const zoomIn = e.evt.deltaY < 0;
+    const nextScale = Math.max(
+      MIN_SCALE,
+      Math.min(MAX_SCALE, zoomIn ? oldScale * zoomFactor : oldScale / zoomFactor),
+    );
+
+    const worldUnderCursorX = (pointer.x - camera.x) / oldScale;
+    const worldUnderCursorY = (pointer.y - camera.y) / oldScale;
+
+    setCamera({
+      scale: nextScale,
+      x: pointer.x - worldUnderCursorX * nextScale,
+      y: pointer.y - worldUnderCursorY * nextScale,
+    });
+  };
+
+  const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const evt = e.evt;
+
+    // Right click cancels current chain / drawing
+    if (evt.button === 2) {
+      setWallAnchor(null);
+      setTypedLength('');
+      setRoomPoints([]);
+      setCalibrateStart(null);
+      setMeasureSegment(null);
+      setRouteStartNodeId(null);
+      setRoutePolylinePts([]);
+      return;
+    }
+
+    // Middle mouse button OR Space + left click activates CAD pan
+    if (evt.button === 1 || (spacePressed && evt.button === 0)) {
+      evt.preventDefault();
+      panRef.current = {
+        active: true,
+        startClientX: evt.clientX,
+        startClientY: evt.clientY,
+        originCamX: camera.x,
+        originCamY: camera.y,
+      };
+      setIsPanning(true);
+      return;
+    }
+
+    if (evt.button !== 0) return;
+
+    const stage = stageRef.current;
+    const pointer = stage?.getPointerPosition();
+    if (!pointer) return;
+    const rawWorld = screenToWorld(pointer.x, pointer.y);
+
+    // Select tool clicking empty canvas clears selection
+    if (activeTool === 'select') {
+      if (e.target === stage) {
+        setSelection(null);
+      }
+      return;
+    }
+
+    // Compute snapped point for drafting tools
+    const anchorForSnap =
+      activeTool === 'wall'
+        ? wallAnchor
+        : activeTool === 'room'
+          ? roomPoints[roomPoints.length - 1] ?? null
+          : activeTool === 'mep_route' && draft.mepRouteMode === 'polyline'
+            ? routePolylinePts[routePolylinePts.length - 1] ?? null
+            : activeTool === 'calibrate'
+              ? calibrateStart
+              : activeTool === 'measure' && measureSegment && !measureSegment.end
+                ? measureSegment.start
+                : null;
+
+    const snapRadiusCm = Math.max(8, 16 / camera.scale);
+    const snapped = computeMagneticSnap(rawWorld, activeFloor.walls, snap, {
+      anchorPoint: anchorForSnap,
+      snapRadiusCm,
+      extraPoints: activeTool === 'room' ? roomPoints : undefined,
+    });
+
+    if (activeTool === 'wall') {
+      if (!wallAnchor) {
+        setWallAnchor(snapped.point);
+        setTypedLength('');
+      } else {
+        const len = distance2D(wallAnchor, snapped.point);
+        if (len >= 5) {
+          const id = addWall({
+            start: wallAnchor,
+            end: snapped.point,
+            thickness: draft.wallThicknessCm,
+            height: draft.wallHeightCm,
+            type: draft.wallType,
+          });
+          setSelection({ kind: 'wall', id });
+          setWallAnchor(snapped.point);
+          setTypedLength('');
+        }
+      }
+      return;
+    }
+
+    if (activeTool === 'door' || activeTool === 'window') {
+      const hit = findNearestWall(rawWorld, activeFloor.walls, Math.max(25, 22 / camera.scale));
+      if (!hit) {
+        notify('Clicca direttamente su un muro esistente per inserire porte o finestre.', 'warn');
+        return;
+      }
+      const wLen = wallLength(hit.wall);
+      const openingW = Math.min(draft.openingWidthCm, Math.max(40, wLen - 10));
+      const halfW = openingW / 2;
+      const clampedOffset = Math.max(
+        halfW,
+        Math.min(Math.max(halfW, wLen - halfW), Math.round(hit.projection.offsetFromStart)),
+      );
+      const id = addOpening({
+        wallId: hit.wall.id,
+        offsetFromStart: clampedOffset,
+        width: openingW,
+        height: draft.openingHeightCm,
+        sillHeight: draft.openingType === 'window' ? draft.openingSillCm : 0,
+        type: draft.openingType,
+        swingDirection: 'left_in',
+      });
+      setSelection({ kind: 'opening', id });
+      return;
+    }
+
+    if (activeTool === 'room') {
+      const firstPt = roomPoints[0];
+      if (firstPt && roomPoints.length >= 3 && distance2D(snapped.point, firstPt) <= snapRadiusCm) {
+        const nextIndex = activeFloor.rooms.length + 1;
+        const id = addRoom({
+          name: `${ROOM_TYPE_LABELS[draft.roomType]} ${nextIndex}`,
+          type: draft.roomType,
+          points: roomPoints,
+          ceilingHeight: draft.roomCeilingCm,
+        });
+        setSelection({ kind: 'room', id });
+        setRoomPoints([]);
+        notify('Stanza chiusa e registrata.');
+        return;
+      }
+      setRoomPoints((prev) => [...prev, snapped.point]);
+      return;
+    }
+
+    if (activeTool === 'calibrate') {
+      if (!activeFloor.floorplan.dataUrl) {
+        notify('Importa prima una planimetria di sfondo dalla barra in alto.', 'warn');
+        return;
+      }
+      // Calibration uses raw image coordinates (ortho allowed if Shift/ortho active, no forced coarse grid)
+      const calSnap = computeMagneticSnap(rawWorld, [], {
+        ...snap,
+        grid: false,
+        endpoints: false,
+        midpoints: false,
+      }, { anchorPoint: calibrateStart });
+
+      if (!calibrateStart) {
+        setCalibrateStart(calSnap.point);
+      } else {
+        const dist = distance2D(calibrateStart, calSnap.point);
+        if (dist < 2) {
+          notify('Traccia un segmento più lungo per calibrare con precisione.', 'warn');
+          return;
+        }
+        setPendingCalibration({
+          start: calibrateStart,
+          end: calSnap.point,
+          distanceCm: dist,
+        });
+        setCalibrateStart(null);
+      }
+      return;
+    }
+
+    if (activeTool === 'mep_node') {
+      const wallSnap = snapMepNodeToWall(
+        rawWorld,
+        activeFloor.walls,
+        Math.max(26, 22 / camera.scale),
+      );
+      const pos2D = wallSnap.snapped ? wallSnap.position2D : snapped.point;
+      const room = findRoomAtPoint(pos2D, activeFloor.rooms, wallSnap.normal);
+      const preset = MEP_NODE_PRESETS[draft.mepNodeSubtype];
+      const smartZ =
+        draft.mepNodeZCm === preset.defaultZCm
+          ? getSmartDefaultNodeZ(draft.mepNodeSubtype, room, wallSnap.snapped)
+          : draft.mepNodeZCm;
+
+      const id = addMepNode({
+        layer: preset.layer,
+        subtype: draft.mepNodeSubtype,
+        label: preset.label,
+        position: { x: pos2D.x, y: pos2D.y, z: smartZ },
+        wallId: wallSnap.wallId,
+        normal: wallSnap.normal,
+        circuit: draft.mepNodeCircuit || preset.defaultCircuit,
+        roomId: room?.id,
+      });
+      setSelection({ kind: 'mep_node', id });
+      notify(
+        `${preset.label} posizionato (Z=${Math.round(smartZ)} cm${room ? ` · ${room.name}` : ''}${wallSnap.snapped ? ' · a filo muro' : ''}).`,
+      );
+      return;
+    }
+
+    if (activeTool === 'mep_route') {
+      if (draft.mepRouteMode === 'node_to_node') {
+        const hitNode = findNearestMepNode2D(
+          rawWorld,
+          activeFloor.mepNodes,
+          Math.max(22, 20 / camera.scale),
+        );
+        if (!hitNode) {
+          notify(
+            'Clicca su un nodo impiantistico esistente (oppure passa a modalità "Polilinea" nell\'Inspector).',
+            'warn',
+          );
+          return;
+        }
+        if (!routeStartNodeId) {
+          setRouteStartNodeId(hitNode.id);
+          return;
+        }
+        if (routeStartNodeId === hitNode.id) {
+          setRouteStartNodeId(null);
+          return;
+        }
+        const fromNode = activeFloor.mepNodes.find((n) => n.id === routeStartNodeId);
+        if (!fromNode) {
+          setRouteStartNodeId(hitNode.id);
+          return;
+        }
+
+        const startRoom = fromNode.roomId
+          ? activeFloor.rooms.find((r) => r.id === fromNode.roomId)
+          : null;
+        const ceilingH = startRoom?.ceilingHeight ?? 270;
+        const points = buildOrthogonalRoutePoints(
+          fromNode.position,
+          hitNode.position,
+          draft.mepRouteProfile,
+          ceilingH,
+        );
+
+        const routeLayer = fromNode.layer;
+        const matKey =
+          draft.mepRouteLayer === routeLayer
+            ? draft.mepRouteMaterial
+            : getDefaultMaterialForLayer(routeLayer);
+        const matPreset = MEP_MATERIAL_PRESETS[matKey];
+        const diameterMm =
+          draft.mepRouteLayer === routeLayer
+            ? draft.mepRouteDiameterMm
+            : matPreset.defaultDiameterMm;
+
+        const id = addMepRoute({
+          layer: routeLayer,
+          materialType: matKey,
+          diameterMm,
+          points,
+          circuit: fromNode.circuit || draft.mepRouteCircuit || undefined,
+          fromNodeId: fromNode.id,
+          toNodeId: hitNode.id,
+        });
+        setSelection({ kind: 'mep_route', id });
+        setRouteStartNodeId(null);
+        notify('Traccia 3D ortogonale creata tra i due nodi.');
+        return;
+      }
+
+      // Manual polyline mode
+      const nextPt3D: Point3D = {
+        x: snapped.point.x,
+        y: snapped.point.y,
+        z: draft.mepRouteZCm,
+      };
+      setRoutePolylinePts((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && distance2D(last, nextPt3D) < 2) return prev;
+        return [...prev, nextPt3D];
+      });
+      return;
+    }
+
+    if (activeTool === 'furniture') {
+      const preset = getFurniturePreset(draft.furniturePresetKey);
+      const w = draft.furnitureWidthCm || preset.dimensions.w;
+      const d = draft.furnitureDepthCm || preset.dimensions.d;
+      const h = draft.furnitureHeightCm || preset.dimensions.h;
+      const z = draft.furnitureZCm ?? preset.defaultZCm;
+      const id = addFurniture({
+        name: preset.name,
+        category: preset.category,
+        presetKey: preset.key,
+        mode: 'box',
+        dimensions: { w, d, h },
+        position: { x: snapped.point.x, y: snapped.point.y, z },
+        rotation: { x: 0, y: 0, z: 0 },
+        color: preset.color,
+      });
+      setSelection({ kind: 'furniture', id });
+      notify(`${preset.name} (${w}×${d}×${h} cm) posizionato (R ruota 90°, Ctrl+D duplica).`);
+      return;
+    }
+
+    if (activeTool === 'measure') {
+      if (!measureSegment || measureSegment.end !== null) {
+        setMeasureSegment({ start: snapped.point, end: null });
+      } else {
+        setMeasureSegment({ start: measureSegment.start, end: snapped.point });
+      }
+    }
+  };
+
+  const scheduleCursorFeedback = useCallback(
+    (pt: Point2D, snapKind: SnapKind) => {
+      pendingCursorRef.current = { pt, snap: snapKind };
+      if (cursorRafRef.current !== null) return;
+      cursorRafRef.current = window.requestAnimationFrame(() => {
+        cursorRafRef.current = null;
+        const pending = pendingCursorRef.current;
+        if (pending) {
+          setCursorFeedback(pending.pt, pending.snap);
+        }
+      });
+    },
+    [setCursorFeedback],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (cursorRafRef.current !== null) {
+        window.cancelAnimationFrame(cursorRafRef.current);
+      }
+    };
+  }, []);
+
+  const handleMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const evt = e.evt;
+    if (panRef.current.active) {
+      const dx = evt.clientX - panRef.current.startClientX;
+      const dy = evt.clientY - panRef.current.startClientY;
+      setCamera((prev) => ({
+        ...prev,
+        x: panRef.current.originCamX + dx,
+        y: panRef.current.originCamY + dy,
+      }));
+      return;
+    }
+
+    const stage = stageRef.current;
+    const pointer = stage?.getPointerPosition();
+    if (!pointer) return;
+    const rawWorld = screenToWorld(pointer.x, pointer.y);
+
+    // Zero-rerender fast path in Select mode: update StatusBar coordinates via rAF without touching Canvas2D state
+    if (activeTool === 'select') {
+      scheduleCursorFeedback(rawWorld, 'none');
+      return;
+    }
+
+    if (activeTool === 'door' || activeTool === 'window') {
+      const hit = findNearestWall(rawWorld, activeFloor.walls, Math.max(25, 22 / camera.scale));
+      if (hit) {
+        const wLen = wallLength(hit.wall);
+        const halfW = Math.min(draft.openingWidthCm, wLen) / 2;
+        const clampedOffset = Math.max(
+          halfW,
+          Math.min(Math.max(halfW, wLen - halfW), Math.round(hit.projection.offsetFromStart)),
+        );
+        setOpeningPreview({ wall: hit.wall, offsetFromStart: clampedOffset });
+        setHoverPoint(hit.projection.point);
+        setHoverSnapKind('wall');
+        scheduleCursorFeedback(hit.projection.point, 'wall');
+      } else {
+        setOpeningPreview(null);
+        setHoverPoint(rawWorld);
+        setHoverSnapKind('none');
+        scheduleCursorFeedback(rawWorld, 'none');
+      }
+      return;
+    }
+
+    setOpeningPreview(null);
+
+    if (activeTool === 'mep_node') {
+      const wallSnap = snapMepNodeToWall(
+        rawWorld,
+        activeFloor.walls,
+        Math.max(26, 22 / camera.scale),
+      );
+      const baseSnap = computeMagneticSnap(rawWorld, activeFloor.walls, snap, {
+        snapRadiusCm: Math.max(8, 16 / camera.scale),
+      });
+      const pos2D = wallSnap.snapped ? wallSnap.position2D : baseSnap.point;
+      const room = findRoomAtPoint(pos2D, activeFloor.rooms, wallSnap.normal);
+      const preset = MEP_NODE_PRESETS[draft.mepNodeSubtype];
+      const smartZ =
+        draft.mepNodeZCm === preset.defaultZCm
+          ? getSmartDefaultNodeZ(draft.mepNodeSubtype, room, wallSnap.snapped)
+          : draft.mepNodeZCm;
+
+      setMepNodePreview({
+        position: { x: pos2D.x, y: pos2D.y, z: smartZ },
+        wallId: wallSnap.wallId,
+        normal: wallSnap.normal,
+        roomName: room?.name,
+      });
+      setHoverPoint(pos2D);
+      setHoverSnapKind(wallSnap.snapped ? 'wall' : baseSnap.kind);
+      scheduleCursorFeedback(pos2D, wallSnap.snapped ? 'wall' : baseSnap.kind);
+      setHoveredMepNodeId(null);
+      return;
+    }
+
+    setMepNodePreview(null);
+
+    if (activeTool === 'mep_route' && draft.mepRouteMode === 'node_to_node') {
+      const hitNode = findNearestMepNode2D(
+        rawWorld,
+        activeFloor.mepNodes,
+        Math.max(22, 20 / camera.scale),
+      );
+      setHoveredMepNodeId(hitNode?.id ?? null);
+      const displayPt = hitNode ? { x: hitNode.position.x, y: hitNode.position.y } : rawWorld;
+      setHoverPoint(displayPt);
+      setHoverSnapKind(hitNode ? 'endpoint' : 'none');
+      scheduleCursorFeedback(displayPt, hitNode ? 'endpoint' : 'none');
+      return;
+    }
+
+    setHoveredMepNodeId(null);
+
+    const anchorForSnap =
+      activeTool === 'wall'
+        ? wallAnchor
+        : activeTool === 'room'
+          ? roomPoints[roomPoints.length - 1] ?? null
+          : activeTool === 'mep_route' && draft.mepRouteMode === 'polyline'
+            ? routePolylinePts[routePolylinePts.length - 1] ?? null
+            : activeTool === 'calibrate'
+              ? calibrateStart
+              : activeTool === 'measure' && measureSegment && !measureSegment.end
+                ? measureSegment.start
+                : null;
+
+    const effectiveSnap =
+      activeTool === 'calibrate'
+        ? { ...snap, grid: false, endpoints: false, midpoints: false }
+        : snap;
+
+    const snapped = computeMagneticSnap(rawWorld, activeFloor.walls, effectiveSnap, {
+      anchorPoint: anchorForSnap,
+      snapRadiusCm: Math.max(8, 16 / camera.scale),
+      extraPoints: activeTool === 'room' ? roomPoints : undefined,
+    });
+
+    setHoverPoint(snapped.point);
+    setHoverSnapKind(snapped.kind);
+    scheduleCursorFeedback(snapped.point, snapped.kind);
+  };
+
+  const handleMouseUp = () => {
+    if (panRef.current.active) {
+      panRef.current.active = false;
+      setIsPanning(false);
+    }
+  };
+
+  // Floorplan display dimensions in world cm
+  const floorplanWorldWidth =
+    activeFloor.floorplan.naturalWidth > 0
+      ? (activeFloor.floorplan.naturalWidth / activeFloor.floorplan.pixelsPerMeter) * 100
+      : 0;
+  const floorplanWorldHeight =
+    activeFloor.floorplan.naturalHeight > 0
+      ? (activeFloor.floorplan.naturalHeight / activeFloor.floorplan.pixelsPerMeter) * 100
+      : 0;
+
+  // Map walls by ID for fast lookup
+  const wallMap = useMemo(() => {
+    const map = new Map<string, Wall>();
+    for (const w of activeFloor.walls) map.set(w.id, w);
+    return map;
+  }, [activeFloor.walls]);
+
+  const selectedWall =
+    selection?.kind === 'wall' ? wallMap.get(selection.id) ?? null : null;
+  const selectedRoom =
+    selection?.kind === 'room'
+      ? activeFloor.rooms.find((r) => r.id === selection.id) ?? null
+      : null;
+
+  const structureLayer = layers.structure;
+  const annotationsLayer = layers.annotations;
+
+  const cursorClass = isPanning
+    ? 'cursor-grabbing'
+    : spacePressed
+      ? 'cursor-grab'
+      : activeTool === 'select'
+        ? 'cursor-default'
+        : 'cursor-crosshair';
+
+  const activeWallPreviewEnd = useMemo(() => {
+    if (activeTool !== 'wall' || !wallAnchor || !hoverPoint) return null;
+    if (typedLength.length > 0) {
+      const parsed = Number(typedLength.replace(',', '.'));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const distCm = unit === 'm' ? parsed * 100 : parsed;
+        return pointAtExactDistance(wallAnchor, hoverPoint, distCm, snap.enabled && snap.ortho);
+      }
+    }
+    return hoverPoint;
+  }, [activeTool, wallAnchor, hoverPoint, typedLength, unit, snap.enabled, snap.ortho]);
+
+  const handleSelectFloorplan = useCallback(
+    () => setSelection({ kind: 'floorplan', id: 'floorplan' }),
+    [setSelection],
+  );
+  const handleFloorplanDragEnd = useCallback(
+    (offsetX: number, offsetY: number) => setFloorplan({ offsetX, offsetY }),
+    [setFloorplan],
+  );
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative h-full w-full overflow-hidden bg-canvas-bg ${cursorClass}`}
+      onContextMenu={(e) => e.preventDefault()}
+      onMouseDown={(e) => {
+        // Prevent browser middle-click autoscroll icon
+        if (e.button === 1) e.preventDefault();
+      }}
+    >
+      {/* Floating 2D Controls: Radiant Toggle + Wall Chases Map + Floor Trace Toggle */}
+      <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => toggleLayerVisibility('heating')}
+          title="Mostra/Nascondi il layer Termico / Riscaldamento a pavimento"
+          className={`rounded-sm border px-2.5 py-1 font-mono text-[10px] font-medium shadow-sm transition-colors ${
+            layers.heating.visible
+              ? 'border-orange-400 bg-orange-50/95 text-orange-700'
+              : 'border-canvas-borderStrong bg-canvas-surface/95 text-ink-muted hover:text-ink-primary'
+          }`}
+        >
+          Radiante: {layers.heating.visible ? 'ON' : 'OFF'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHighlightWallChases(!highlightWallChases)}
+          title="Evidenzia tracce da scavare a muro (arancio continuo) vs massetto (blu tratteggiato) e LAN (ciano)"
+          className={`rounded-sm border px-2.5 py-1 font-mono text-[10px] font-medium shadow-sm transition-colors ${
+            highlightWallChases
+              ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
+              : 'border-canvas-borderStrong bg-canvas-surface/95 text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          Tracce muro: {highlightWallChases ? 'ON' : 'OFF'}
+        </button>
+
+        {ghostFloors.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowGhostFloor2D(!showGhostFloor2D)}
+            title="Mostra in trasparenza i muri dell'altro piano per allineare scarichi e montanti"
+            className={`rounded-sm border px-2.5 py-1 font-mono text-[10px] font-medium shadow-sm transition-colors ${
+              showGhostFloor2D
+                ? 'border-ink-primary bg-ink-primary text-white'
+                : 'border-canvas-borderStrong bg-canvas-surface/95 text-ink-secondary hover:text-ink-primary'
+            }`}
+          >
+            Ricalco {ghostFloors[0]?.name ?? 'altro piano'}: {showGhostFloor2D ? 'ON' : 'OFF'}
+          </button>
+        )}
+      </div>
+
+      {/* Floating CAD keyboard length input pill while drawing walls */}
+      {activeTool === 'wall' && wallAnchor && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex items-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-sm">
+          <span className="text-ink-muted">Lunghezza diretta:</span>
+          <span className="font-semibold tabular-nums">
+            {typedLength.length > 0
+              ? `${typedLength} ${unit}`
+              : activeWallPreviewEnd
+                ? formatLength(distance2D(wallAnchor, activeWallPreviewEnd), unit)
+                : '—'}
+          </span>
+          <span className="text-ink-muted text-[10px]">(digita + Invio · Esc termina)</span>
+        </div>
+      )}
+
+      {/* Room drafting helper pill */}
+      {activeTool === 'room' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex items-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-sm">
+          <span>
+            Stanza: {roomPoints.length} vertici{' '}
+            {roomPoints.length >= 3
+              ? `(${computePolygonAreaSqm(roomPoints).toFixed(2)} mq — clicca sul primo punto o Invio per chiudere)`
+              : '(clicca i vertici del perimetro)'}
+          </span>
+        </div>
+      )}
+
+      {/* Furniture drafting helper pill */}
+      {activeTool === 'furniture' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex items-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-sm">
+          <span>
+            Arredo: {getFurniturePreset(draft.furniturePresetKey).name} (
+            {draft.furnitureWidthCm}×{draft.furnitureDepthCm}×{draft.furnitureHeightCm} cm
+            {draft.furnitureZCm > 0 ? ` · Z=${draft.furnitureZCm}` : ''}) · Clicca per posare
+          </span>
+        </div>
+      )}
+
+      {/* Calibration helper pill */}
+      {activeTool === 'calibrate' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-sm border border-status-warn bg-amber-50 px-2.5 py-1.5 font-mono text-[11px] text-status-warn shadow-sm">
+          {calibrateStart
+            ? 'Calibrazione: clicca il secondo estremo della parete di riferimento.'
+            : 'Calibrazione: clicca il primo estremo di una parete con misura nota.'}
+        </div>
+      )}
+
+      {/* MEP Node placement helper pill */}
+      {activeTool === 'mep_node' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex items-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-sm">
+          <span
+            className="h-2.5 w-2.5 rounded-[1px]"
+            style={{ backgroundColor: LAYER_META[draft.mepNodeLayer].color }}
+          />
+          <span>
+            {MEP_NODE_PRESETS[draft.mepNodeSubtype].label} · Z{' '}
+            {Math.round(mepNodePreview?.position.z ?? draft.mepNodeZCm)} cm
+            {mepNodePreview?.wallId ? ' · Aggancio muro' : ''}
+            {mepNodePreview?.roomName ? ` · ${mepNodePreview.roomName}` : ''}
+          </span>
+        </div>
+      )}
+
+      {/* MEP Route drafting helper pill */}
+      {activeTool === 'mep_route' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 flex items-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-sm">
+          <span
+            className="h-2.5 w-2.5 rounded-[1px]"
+            style={{ backgroundColor: LAYER_META[draft.mepRouteLayer].color }}
+          />
+          {draft.mepRouteMode === 'node_to_node' ? (
+            <span>
+              {routeStartNodeId
+                ? 'Traccia Nodo → Nodo: clicca il nodo di destinazione (Esc annulla).'
+                : 'Traccia Nodo → Nodo: clicca il nodo di partenza.'}
+            </span>
+          ) : (
+            <span>
+              Polilinea Z={draft.mepRouteZCm} cm · {routePolylinePts.length} vertici (Doppio click o Invio chiude · Esc annulla)
+            </span>
+          )}
+        </div>
+      )}
+
+      <Stage
+        ref={stageRef}
+        width={size.width}
+        height={size.height}
+        x={camera.x}
+        y={camera.y}
+        scaleX={camera.scale}
+        scaleY={camera.scale}
+        onWheel={handleWheel}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onDblClick={() => {
+          if (
+            activeTool === 'mep_route' &&
+            draft.mepRouteMode === 'polyline' &&
+            routePolylinePts.length >= 2
+          ) {
+            const id = addMepRoute({
+              layer: draft.mepRouteLayer,
+              materialType: draft.mepRouteMaterial,
+              diameterMm: draft.mepRouteDiameterMm,
+              points: routePolylinePts,
+              circuit: draft.mepRouteCircuit || undefined,
+            });
+            setSelection({ kind: 'mep_route', id });
+            setRoutePolylinePts([]);
+            notify('Traccia impianto salvata.');
+          }
+        }}
+        onMouseLeave={() => {
+          handleMouseUp();
+          setCursorFeedback(null, 'none');
+        }}
+      >
+        {/* Layer 1: Adaptive Drafting Grid + Origin (listening=false, memoized) */}
+        <StaticGridLayer2D
+          camX={camera.x}
+          camY={camera.y}
+          scale={camera.scale}
+          width={size.width}
+          height={size.height}
+        />
+
+        {/* Layer 2: Background Floorplan Image (memoized) */}
+        <StaticFloorplanLayer2D
+          floorplanImg={floorplanImg}
+          floorplan={activeFloor.floorplan}
+          worldWidth={floorplanWorldWidth}
+          worldHeight={floorplanWorldHeight}
+          interactive={activeTool === 'select' && !activeFloor.floorplan.locked}
+          onSelect={handleSelectFloorplan}
+          onDragEnd={handleFloorplanDragEnd}
+        />
+
+        {/* Layer 2.5: Optional Ghost Outline of Other Floor(s) (listening=false, memoized) */}
+        <GhostFloorsLayer2D
+          visible={showGhostFloor2D}
+          ghostFloors={ghostFloors}
+          scale={camera.scale}
+        />
+
+        {/* Layer 2.8: Non-Interactive Radiant Floor Heating Layer (single Canvas2D batch) */}
+        <RadiantLayer2D
+          heatingRoutes={heatingRoutes}
+          layerState={layers.heating}
+          scale={camera.scale}
+        />
+
+        {/* Layer 3: Rooms (Polygons + Automatic Area/Volume Labels) */}
+        <Layer visible={structureLayer.visible} opacity={structureLayer.opacity}>
+          {activeFloor.rooms.map((room) => {
+            const isSelected = selection?.kind === 'room' && selection.id === room.id;
+            const livePreview =
+              roomEditPreview && roomEditPreview.roomId === room.id ? roomEditPreview : null;
+            const displayPoints = livePreview ? livePreview.points : room.points;
+            const isInvalidPreview = Boolean(livePreview && !livePreview.valid);
+            const flatPoints = displayPoints.flatMap((p) => [p.x, p.y]);
+            const labelPoint = computeRoomLabelPoint(displayPoints);
+            const areaSqm = computePolygonAreaSqm(displayPoints);
+            const volCum = computeRoomVolumeCum({ ...room, points: displayPoints });
+            const fontSize = Math.max(10 / camera.scale, 11);
+
+            return (
+              <Group key={room.id}>
+                <Line
+                  points={flatPoints}
+                  closed
+                  fill={
+                    isInvalidPreview
+                      ? 'rgba(220, 38, 38, 0.16)'
+                      : ROOM_FILL_BY_TYPE[room.type] ?? 'rgba(168, 162, 158, 0.16)'
+                  }
+                  stroke={
+                    isInvalidPreview
+                      ? '#DC2626'
+                      : isSelected
+                        ? '#0284C7'
+                        : 'rgba(55, 58, 54, 0.35)'
+                  }
+                  strokeWidth={(isSelected ? 2 : 1) / camera.scale}
+                  dash={isSelected ? undefined : [6 / camera.scale, 4 / camera.scale]}
+                  perfectDrawEnabled={false}
+                  shadowForStrokeEnabled={false}
+                  onClick={(e) => {
+                    if (activeTool !== 'select') return;
+                    e.cancelBubble = true;
+                    setSelection({ kind: 'room', id: room.id });
+                  }}
+                />
+                {annotationsLayer.visible && (
+                  <Group x={labelPoint.x} y={labelPoint.y} listening={false}>
+                    <Text
+                      text={room.name}
+                      fontSize={fontSize}
+                      fontFamily="Inter, Segoe UI, sans-serif"
+                      fontStyle="bold"
+                      fill="#1E1F1D"
+                      align="center"
+                      offsetX={60}
+                      width={120}
+                      y={-fontSize * 1.1}
+                    />
+                    <Text
+                      text={`${areaSqm.toFixed(2)} mq · ${volCum.toFixed(1)} mc`}
+                      fontSize={fontSize * 0.82}
+                      fontFamily="JetBrains Mono, Consolas, monospace"
+                      fill="#52544F"
+                      align="center"
+                      offsetX={70}
+                      width={140}
+                      y={fontSize * 0.15}
+                    />
+                  </Group>
+                )}
+              </Group>
+            );
+          })}
+        </Layer>
+
+        {/* Layer 3.5: Architectural Staircases (2D CAD treads, cut line, SU / GIÙ arrows & stairwell void) */}
+        <Layer visible={structureLayer.visible} opacity={structureLayer.opacity} listening={false}>
+          {/* Host-floor ascending stairs (e.g. Piano Terra: SU) */}
+          {(activeFloor.stairs ?? []).map((stair) => {
+            const sw = Math.max(1 / camera.scale, 1.1);
+            return (
+              <Group key={`stair_up_${stair.id}`}>
+                {/* Intermediate landings */}
+                {stair.landings.map((land, lIdx) => (
+                  <Line
+                    key={`land_${lIdx}`}
+                    points={land.points.flatMap((p) => [p.x, p.y])}
+                    closed
+                    fill="#E7E2D6"
+                    stroke="#373A36"
+                    strokeWidth={sw * 1.2}
+                  />
+                ))}
+
+                {/* Flights with scaled treads + CAD directional arrow SU */}
+                {stair.flights.map((fl, fIdx) => {
+                  const dx = fl.end.x - fl.start.x;
+                  const dy = fl.end.y - fl.start.y;
+                  const len = Math.hypot(dx, dy);
+                  if (len < 10) return null;
+                  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+                  const halfW = fl.widthCm / 2;
+                  const treads = Math.max(1, fl.risers - 1);
+                  const stepLen = len / treads;
+                  const isUpperFlight = fIdx > 0;
+
+                  return (
+                    <Group
+                      key={`fl_${fIdx}`}
+                      x={fl.start.x}
+                      y={fl.start.y}
+                      rotation={angleDeg}
+                      opacity={isUpperFlight ? 0.55 : 1}
+                    >
+                      <Rect
+                        x={0}
+                        y={-halfW}
+                        width={len}
+                        height={fl.widthCm}
+                        fill="#EFECE4"
+                        stroke="#373A36"
+                        strokeWidth={sw * 1.2}
+                        dash={isUpperFlight ? [5 / camera.scale, 4 / camera.scale] : undefined}
+                      />
+                      {Array.from({ length: treads - 1 }).map((_, tIdx) => {
+                        const tx = (tIdx + 1) * stepLen;
+                        return (
+                          <Line
+                            key={tIdx}
+                            points={[tx, -halfW, tx, halfW]}
+                            stroke="#52544F"
+                            strokeWidth={sw * 0.9}
+                            dash={isUpperFlight ? [4 / camera.scale, 3 / camera.scale] : undefined}
+                          />
+                        );
+                      })}
+                      {/* Diagonal architectural cut line on lower flight */}
+                      {!isUpperFlight && (
+                        <Line
+                          points={[len * 0.62, -halfW - 4, len * 0.78, halfW + 4]}
+                          stroke="#1E1F1D"
+                          strokeWidth={sw * 1.6}
+                        />
+                      )}
+                      {/* Centerline arrow indicating ascent (SU) */}
+                      <Line
+                        points={[len * 0.12, 0, len * 0.88, 0]}
+                        stroke="#1E1F1D"
+                        strokeWidth={sw * 1.3}
+                      />
+                      <Line
+                        points={[len * 0.78, -8, len * 0.88, 0, len * 0.78, 8]}
+                        stroke="#1E1F1D"
+                        strokeWidth={sw * 1.3}
+                      />
+                      {!isUpperFlight && (
+                        <Text
+                          x={len * 0.16}
+                          y={-halfW + 6}
+                          text="SU"
+                          fontSize={Math.max(10 / camera.scale, 10)}
+                          fontFamily="JetBrains Mono, Consolas, monospace"
+                          fontStyle="bold"
+                          fill="#1E1F1D"
+                        />
+                      )}
+                    </Group>
+                  );
+                })}
+              </Group>
+            );
+          })}
+
+          {/* Upper-floor stairwell opening & arrival (e.g. Piano Primo: GIÙ) */}
+          {incomingStairsFromBelow.map((stair) => {
+            const sw = Math.max(1 / camera.scale, 1.1);
+            return (
+              <Group key={`stair_down_${stair.id}`}>
+                {stair.slabCutoutPolygon && stair.slabCutoutPolygon.length >= 3 && (
+                  <Line
+                    points={stair.slabCutoutPolygon.flatMap((p) => [p.x, p.y])}
+                    closed
+                    fill="rgba(226, 232, 240, 0.45)"
+                    stroke="#373A36"
+                    strokeWidth={sw * 1.4}
+                    dash={[6 / camera.scale, 4 / camera.scale]}
+                  />
+                )}
+                {stair.landings.map((land, lIdx) => (
+                  <Line
+                    key={`ul_${lIdx}`}
+                    points={land.points.flatMap((p) => [p.x, p.y])}
+                    closed
+                    fill="rgba(231, 226, 214, 0.55)"
+                    stroke="#52544F"
+                    strokeWidth={sw}
+                  />
+                ))}
+                {stair.flights.map((fl, fIdx) => {
+                  const dx = fl.end.x - fl.start.x;
+                  const dy = fl.end.y - fl.start.y;
+                  const len = Math.hypot(dx, dy);
+                  if (len < 10) return null;
+                  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+                  const halfW = fl.widthCm / 2;
+                  const treads = Math.max(1, fl.risers - 1);
+                  const stepLen = len / treads;
+                  const isArrivalFlight = fIdx === stair.flights.length - 1;
+
+                  return (
+                    <Group
+                      key={`uf_${fIdx}`}
+                      x={fl.start.x}
+                      y={fl.start.y}
+                      rotation={angleDeg}
+                      opacity={isArrivalFlight ? 0.95 : 0.42}
+                    >
+                      <Rect
+                        x={0}
+                        y={-halfW}
+                        width={len}
+                        height={fl.widthCm}
+                        fill="#EFECE4"
+                        stroke="#373A36"
+                        strokeWidth={sw * 1.1}
+                      />
+                      {Array.from({ length: treads - 1 }).map((_, tIdx) => {
+                        const tx = (tIdx + 1) * stepLen;
+                        return (
+                          <Line
+                            key={tIdx}
+                            points={[tx, -halfW, tx, halfW]}
+                            stroke="#52544F"
+                            strokeWidth={sw * 0.85}
+                          />
+                        );
+                      })}
+                      {/* Downward arrow (GIÙ) on the arriving upper flight */}
+                      {isArrivalFlight && (
+                        <>
+                          <Line
+                            points={[len * 0.88, 0, len * 0.14, 0]}
+                            stroke="#1E1F1D"
+                            strokeWidth={sw * 1.3}
+                          />
+                          <Line
+                            points={[len * 0.24, -8, len * 0.14, 0, len * 0.24, 8]}
+                            stroke="#1E1F1D"
+                            strokeWidth={sw * 1.3}
+                          />
+                          <Text
+                            x={len * 0.55}
+                            y={-halfW + 6}
+                            text="GIÙ"
+                            fontSize={Math.max(10 / camera.scale, 10)}
+                            fontFamily="JetBrains Mono, Consolas, monospace"
+                            fontStyle="bold"
+                            fill="#1E1F1D"
+                          />
+                        </>
+                      )}
+                    </Group>
+                  );
+                })}
+                {/* Guardrail lines on upper floor */}
+                {(stair.guardrailsUpper ?? []).map((rail, gIdx) => (
+                  <Line
+                    key={`ug_${gIdx}`}
+                    points={[rail.start.x, rail.start.y, rail.end.x, rail.end.y]}
+                    stroke="#0284C7"
+                    strokeWidth={sw * 2.4}
+                  />
+                ))}
+              </Group>
+            );
+          })}
+        </Layer>
+
+        {/* Layer 4: Walls & Attached Openings */}
+        <Layer visible={structureLayer.visible} opacity={structureLayer.opacity}>
+          {activeFloor.walls.map((wall) => {
+            const isSelected = selection?.kind === 'wall' && selection.id === wall.id;
+            const poly = getWallPolygon(wall);
+            const flatPoly = poly.flatMap((p) => [p.x, p.y]);
+            const len = wallLength(wall);
+            const mid = wallMidpoint(wall);
+            const angle = wallAngleDeg(wall);
+            const readableAngle = angle > 90 || angle < -90 ? angle + 180 : angle;
+
+            return (
+              <Group key={wall.id}>
+                <Line
+                  points={flatPoly}
+                  closed
+                  fill={wall.type === 'load_bearing' ? '#373A36' : '#63665E'}
+                  stroke={isSelected ? '#0284C7' : '#1E1F1D'}
+                  strokeWidth={(isSelected ? 2.4 : 1) / camera.scale}
+                  perfectDrawEnabled={false}
+                  shadowForStrokeEnabled={false}
+                  onClick={(e) => {
+                    if (activeTool !== 'select') return;
+                    e.cancelBubble = true;
+                    setSelection({ kind: 'wall', id: wall.id });
+                  }}
+                />
+
+                {/* Wall dimension callout */}
+                {annotationsLayer.visible && len >= 30 && (
+                  <Group
+                    x={mid.x}
+                    y={mid.y}
+                    rotation={readableAngle}
+                    listening={false}
+                    opacity={annotationsLayer.opacity}
+                  >
+                    <Text
+                      text={formatLength(len, unit)}
+                      fontSize={Math.max(10 / camera.scale, 9)}
+                      fontFamily="JetBrains Mono, Consolas, monospace"
+                      fill="#1E1F1D"
+                      align="center"
+                      width={90}
+                      offsetX={45}
+                      y={-(wall.thickness / 2) - 14 / camera.scale}
+                    />
+                  </Group>
+                )}
+              </Group>
+            );
+          })}
+
+          {/* Openings attached to walls */}
+          {activeFloor.openings.map((opening) => {
+            const hostWall = wallMap.get(opening.wallId);
+            if (!hostWall) return null;
+            return (
+              <OpeningSymbol2D
+                key={opening.id}
+                opening={opening}
+                wall={hostWall}
+                selected={selection?.kind === 'opening' && selection.id === opening.id}
+                scale={camera.scale}
+                onSelect={() => {
+                  if (activeTool === 'select') {
+                    setSelection({ kind: 'opening', id: opening.id });
+                  }
+                }}
+                onDragOffset={(nextOffset) =>
+                  updateOpening(opening.id, { offsetFromStart: nextOffset })
+                }
+              />
+            );
+          })}
+
+          {/* Selected wall draggable endpoint handles */}
+          {activeTool === 'select' && selectedWall && (
+            <Group>
+              {(['start', 'end'] as const).map((endpointKey) => {
+                const pt = selectedWall[endpointKey];
+                const otherWalls = activeFloor.walls.filter((w) => w.id !== selectedWall.id);
+                const oppositePt = endpointKey === 'start' ? selectedWall.end : selectedWall.start;
+
+                return (
+                  <Circle
+                    key={endpointKey}
+                    x={pt.x}
+                    y={pt.y}
+                    radius={6 / camera.scale}
+                    fill="#FFFFFF"
+                    stroke="#0284C7"
+                    strokeWidth={2 / camera.scale}
+                    draggable
+                    onDragMove={(e) => {
+                      const raw = { x: e.target.x(), y: e.target.y() };
+                      const res = computeMagneticSnap(raw, otherWalls, snap, {
+                        anchorPoint: oppositePt,
+                        snapRadiusCm: Math.max(8, 16 / camera.scale),
+                      });
+                      e.target.position(res.point);
+                    }}
+                    onDragEnd={(e) => {
+                      const raw = { x: e.target.x(), y: e.target.y() };
+                      const res = computeMagneticSnap(raw, otherWalls, snap, {
+                        anchorPoint: oppositePt,
+                        snapRadiusCm: Math.max(8, 16 / camera.scale),
+                      });
+                      if (distance2D(res.point, oppositePt) >= 10) {
+                        updateWall(selectedWall.id, { [endpointKey]: res.point });
+                      }
+                    }}
+                  />
+                );
+              })}
+            </Group>
+          )}
+        </Layer>
+
+        {/* Layer 4.2: Furniture Footprints with Front-Edge Indicator */}
+        <Layer
+          visible={layers.furniture.visible}
+          opacity={layers.furniture.opacity}
+        >
+          {activeFloor.furniture.map((item) => {
+            const isSelected = selection?.kind === 'furniture' && selection.id === item.id;
+            const isClashing = clashingFurnitureIds.has(item.id);
+            const hw = item.dimensions.w / 2;
+            const hd = item.dimensions.d / 2;
+            const sw = Math.max(1.2 / camera.scale, 1.2);
+            const strokeColor = isClashing
+              ? '#DC2626'
+              : isSelected
+                ? '#0284C7'
+                : '#52544F';
+            const labelSize = Math.max(8 / camera.scale, Math.min(11, item.dimensions.d * 0.24));
+
+            return (
+              <Group
+                key={item.id}
+                x={item.position.x}
+                y={item.position.y}
+                rotation={item.rotation.z}
+                draggable={activeTool === 'select'}
+                onClick={(e) => {
+                  if (activeTool !== 'select') return;
+                  e.cancelBubble = true;
+                  setSelection({ kind: 'furniture', id: item.id });
+                }}
+                onDragEnd={(e) => {
+                  const raw = { x: e.target.x(), y: e.target.y() };
+                  const res = computeMagneticSnap(raw, activeFloor.walls, {
+                    ...snap,
+                    ortho: false,
+                  });
+                  e.target.position(res.point);
+                  updateFurniture(item.id, {
+                    position: {
+                      ...item.position,
+                      x: Math.round(res.point.x * 10) / 10,
+                      y: Math.round(res.point.y * 10) / 10,
+                    },
+                  });
+                }}
+              >
+                {(() => {
+                  const key = resolveCanonicalPresetKey(item.presetKey);
+                  const customPoly = getCustomFurniturePolygon2D(
+                    key,
+                    item.dimensions.w,
+                    item.dimensions.d,
+                  );
+                  const isRound =
+                    key === 'dining_table_round' ||
+                    key === 'bar_stool' ||
+                    key === 'plant_pot' ||
+                    ((key === 'coffee_table' || key === 'rug') &&
+                      Math.abs(item.dimensions.w - item.dimensions.d) < 2);
+
+                  if (isRound) {
+                    return (
+                      <Circle
+                        radius={Math.min(hw, hd)}
+                        fill={item.color}
+                        opacity={0.55}
+                        stroke={strokeColor}
+                        strokeWidth={isSelected || isClashing ? sw * 1.8 : sw}
+                      />
+                    );
+                  }
+
+                  if (customPoly) {
+                    return (
+                      <>
+                        <Line
+                          points={customPoly}
+                          closed
+                          fill={item.color}
+                          opacity={0.58}
+                          stroke={strokeColor}
+                          strokeWidth={isSelected || isClashing ? sw * 1.8 : sw}
+                        />
+                        {key.startsWith('sofa') && (
+                          <Line
+                            points={[-hw, -hd + 18, hw, -hd + 18]}
+                            stroke={strokeColor}
+                            strokeWidth={sw * 0.9}
+                            opacity={0.55}
+                            listening={false}
+                          />
+                        )}
+                      </>
+                    );
+                  }
+
+                  return (
+                    <>
+                      <Rect
+                        x={-hw}
+                        y={-hd}
+                        width={item.dimensions.w}
+                        height={item.dimensions.d}
+                        fill={item.color}
+                        opacity={key === 'tv_standalone' ? 0.9 : 0.55}
+                        stroke={strokeColor}
+                        strokeWidth={isSelected || isClashing ? sw * 1.8 : sw}
+                        dash={item.mode === 'glb' ? [6 / camera.scale, 3 / camera.scale] : undefined}
+                      />
+                      {/* Induction hob 4/5 cooking rings */}
+                      {key === 'kitchen_hob' && (
+                        <>
+                          {[
+                            [-hw * 0.42, -hd * 0.36, 9],
+                            [hw * 0.42, -hd * 0.36, 11],
+                            [-hw * 0.42, hd * 0.36, 11],
+                            [hw * 0.42, hd * 0.36, 8],
+                          ].map(([rx, ry, rad], i) => (
+                            <Circle
+                              key={i}
+                              x={rx!}
+                              y={ry!}
+                              radius={Math.min(rad!, hw * 0.32, hd * 0.32)}
+                              stroke="#1E1F1D"
+                              strokeWidth={sw * 0.9}
+                              listening={false}
+                            />
+                          ))}
+                          {item.dimensions.w >= 85 && (
+                            <Circle
+                              x={0}
+                              y={0}
+                              radius={Math.min(10, hd * 0.28)}
+                              stroke="#1E1F1D"
+                              strokeWidth={sw * 0.9}
+                              listening={false}
+                            />
+                          )}
+                        </>
+                      )}
+                      {/* Sink / Vanity / Laundry recessed basin */}
+                      {(key === 'kitchen_sink' ||
+                        key === 'laundry_sink' ||
+                        key === 'vanity_sink') && (
+                        <>
+                          <Rect
+                            x={-hw * 0.62}
+                            y={-hd * 0.56}
+                            width={item.dimensions.w * 0.62}
+                            height={item.dimensions.d * 0.56}
+                            stroke="#475569"
+                            strokeWidth={sw * 0.9}
+                            fill="rgba(255,255,255,0.45)"
+                            listening={false}
+                          />
+                          <Circle x={0} y={0} radius={2.5} fill="#475569" listening={false} />
+                        </>
+                      )}
+                      {/* American double-door fridge center seam */}
+                      {key === 'kitchen_fridge' && item.dimensions.w >= 80 && (
+                        <Line
+                          points={[0, -hd, 0, hd]}
+                          stroke="#1E293B"
+                          strokeWidth={sw * 1.2}
+                          listening={false}
+                        />
+                      )}
+                      {/* Oven dark glass door strip */}
+                      {key === 'kitchen_oven' && (
+                        <Line
+                          points={[-hw * 0.72, hd - 2, hw * 0.72, hd - 2]}
+                          stroke="#1E293B"
+                          strokeWidth={sw * 2.8}
+                          listening={false}
+                        />
+                      )}
+                      {/* Washing machine / dryer / laundry tower circular porthole marker */}
+                      {(key === 'washing_machine' ||
+                        key === 'dryer' ||
+                        key === 'laundry_tower') && (
+                        <Circle
+                          x={0}
+                          y={hd * 0.15}
+                          radius={Math.min(14, hw * 0.45, hd * 0.45)}
+                          stroke="#334155"
+                          strokeWidth={sw * 1.2}
+                          listening={false}
+                        />
+                      )}
+                      {/* EV Wallbox teal status LED bar */}
+                      {key === 'ev_wallbox' && (
+                        <Line
+                          points={[-hw * 0.6, hd - 2, hw * 0.6, hd - 2]}
+                          stroke="#14B8A6"
+                          strokeWidth={sw * 3}
+                          listening={false}
+                        />
+                      )}
+                      {/* PC Workstation: 1 or 2 monitors + keyboard + office chair */}
+                      {key === 'pc_workstation' && (
+                        <>
+                          {item.dimensions.w >= 140 ? (
+                            <>
+                              <Rect x={-hw * 0.62} y={-hd * 0.65} width={hw * 0.54} height={5} fill="#111827" listening={false} />
+                              <Rect x={hw * 0.08} y={-hd * 0.65} width={hw * 0.54} height={5} fill="#111827" listening={false} />
+                            </>
+                          ) : (
+                            <Rect x={-hw * 0.4} y={-hd * 0.65} width={hw * 0.8} height={5} fill="#111827" listening={false} />
+                          )}
+                          <Rect x={-18} y={-hd * 0.1} width={36} height={10} fill="#475569" listening={false} />
+                          <Circle x={0} y={hd + 18} radius={18} fill="#64748B" opacity={0.5} stroke={strokeColor} strokeWidth={sw} listening={false} />
+                        </>
+                      )}
+                      {/* TV Unit with 55" flat-screen bar */}
+                      {key === 'tv_unit_with_tv' && (
+                        <Line
+                          points={[-hw * 0.72, -hd * 0.12, hw * 0.72, -hd * 0.12]}
+                          stroke="#111827"
+                          strokeWidth={sw * 3}
+                          listening={false}
+                        />
+                      )}
+                      {/* Walk-in shower single front-left glass screen */}
+                      {key === 'shower_walkin' && (
+                        <Line
+                          points={[-hw, hd - 2, -hw + item.dimensions.w * 0.62, hd - 2]}
+                          stroke="#0284C7"
+                          strokeWidth={sw * 3.2}
+                          listening={false}
+                        />
+                      )}
+                    </>
+                  );
+                })()}
+                {/* Front-edge indicator (+d/2) so opening/facing side is unmistakable */}
+                {(() => {
+                  const key = resolveCanonicalPresetKey(item.presetKey);
+                  const isRound =
+                    key === 'dining_table_round' ||
+                    key === 'bar_stool' ||
+                    key === 'plant_pot' ||
+                    key === 'rug' ||
+                    (key === 'coffee_table' &&
+                      Math.abs(item.dimensions.w - item.dimensions.d) < 2);
+                  if (isRound) return null;
+                  return (
+                    <>
+                      <Line
+                        points={
+                          key === 'sofa_l_left'
+                            ? [-hw, hd, -hw + Math.min(100, item.dimensions.w * 0.38), hd]
+                            : key === 'sofa_l_right' || key === 'sofa_corner' || key === 'desk_l' || key === 'kitchen_corner'
+                              ? [hw - Math.min(100, item.dimensions.w * 0.42), hd, hw, hd]
+                              : [-hw, hd, hw, hd]
+                        }
+                        stroke={strokeColor}
+                        strokeWidth={sw * 2.4}
+                        listening={false}
+                      />
+                      <Line
+                        points={[-Math.min(10, hw * 0.35), hd - Math.min(8, hd * 0.28), 0, hd, Math.min(10, hw * 0.35), hd - Math.min(8, hd * 0.28)]}
+                        stroke={strokeColor}
+                        strokeWidth={sw * 1.3}
+                        listening={false}
+                      />
+                    </>
+                  );
+                })()}
+                <Text
+                  text={item.name}
+                  fontSize={labelSize}
+                  fontFamily="Inter, Segoe UI, sans-serif"
+                  fontStyle="bold"
+                  fill="#1E1F1D"
+                  align="center"
+                  verticalAlign="middle"
+                  x={-hw + 2}
+                  y={-hd + 2}
+                  width={Math.max(10, item.dimensions.w - 4)}
+                  height={Math.max(10, item.dimensions.d - 6)}
+                  listening={false}
+                />
+              </Group>
+            );
+          })}
+        </Layer>
+
+        {/* Layer 4.5: Interactive MEP Routes (Electrical/TV/LAN/Plumbing; Radiant is on RadiantLayer2D) & MEP Nodes */}
+        <Layer>
+          {nonHeatingRoutes.map((route) => {
+            const layerState = layers[route.layer];
+            if (!layerState.visible || route.points.length < 2) return null;
+            const isSelected = selection?.kind === 'mep_route' && selection.id === route.id;
+            const isLan = route.materialType === 'cable_lan_cat6';
+            const isTv = route.materialType === 'cable_tv_coax';
+            const isDrain =
+              route.materialType === 'drain_pp_40' ||
+              route.materialType === 'drain_pp_50' ||
+              route.materialType === 'drain_pp_110';
+            const isHotWater =
+              route.layer === 'plumbing' &&
+              !isDrain &&
+              (/acs|calda/i.test(route.circuit ?? '') ||
+                (route.materialType === 'multilayer_water_20' &&
+                  !/af|fredda/i.test(route.circuit ?? '')));
+            const isColdWater = route.layer === 'plumbing' && !isDrain && !isHotWater;
+
+            const baseColor = isSelected
+              ? '#0EA5E9'
+              : isLan
+                ? '#06B6D4'
+                : isTv
+                  ? '#7C3AED'
+                  : isDrain
+                    ? '#785A46'
+                    : isHotWater
+                      ? '#DC2626'
+                      : isColdWater
+                        ? '#1D4ED8'
+                        : MEP_MATERIAL_PRESETS[route.materialType]?.color ??
+                          LAYER_META[route.layer].color;
+            const baseLineW = Math.max(2.2 / camera.scale, (route.diameterMm / 10) * 0.72);
+
+            const handleSelectRoute = (e: Konva.KonvaEventObject<MouseEvent>) => {
+              if (activeTool !== 'select') return;
+              e.cancelBubble = true;
+              setSelection({ kind: 'mep_route', id: route.id });
+            };
+
+            const supportsChaseMode =
+              route.layer === 'electrical' || route.layer === 'plumbing';
+
+            if (!highlightWallChases || !supportsChaseMode) {
+              const flatPts = route.points.flatMap((p) => [p.x, p.y]);
+              return (
+                <Line
+                  key={route.id}
+                  points={flatPts}
+                  stroke={baseColor}
+                  strokeWidth={isSelected ? baseLineW * 1.45 : baseLineW}
+                  hitStrokeWidth={12 / camera.scale}
+                  opacity={layerState.opacity}
+                  lineCap="round"
+                  lineJoin="miter"
+                  perfectDrawEnabled={false}
+                  shadowForStrokeEnabled={false}
+                  onClick={handleSelectRoute}
+                />
+              );
+            }
+
+            // Mappa Canalette / Tracce mode: distinguish wall chases (solid thick) vs floor screed (dashed) across Electrical, LAN, TV, Cold/Hot Water & Drains
+            const chaseAccentColor = isSelected
+              ? '#0EA5E9'
+              : isLan
+                ? '#06B6D4'
+                : isTv
+                  ? '#7C3AED'
+                  : isDrain
+                    ? '#785A46'
+                    : isHotWater
+                      ? '#DC2626'
+                      : isColdWater
+                        ? '#1D4ED8'
+                        : '#EA580C';
+
+            const screedColor = isSelected
+              ? '#0EA5E9'
+              : isLan
+                ? '#22D3EE'
+                : isTv
+                  ? '#A78BFA'
+                  : isDrain
+                    ? '#A8A29E'
+                    : isHotWater
+                      ? '#F87171'
+                      : isColdWater
+                        ? '#60A5FA'
+                        : '#0284C7';
+
+            return (
+              <Group key={route.id} opacity={layerState.opacity} onClick={handleSelectRoute}>
+                {route.points.slice(0, -1).map((p0, idx) => {
+                  const p1 = route.points[idx + 1]!;
+                  const zone = classifySegmentZone(p0, p1);
+                  const isVerticalChase = Math.abs(p1.z - p0.z) >= 5 && distance2D(p0, p1) < 2;
+
+                  if (isVerticalChase) {
+                    return (
+                      <Circle
+                        key={`${route.id}_v_${idx}`}
+                        x={p0.x}
+                        y={p0.y}
+                        radius={Math.max(4.5 / camera.scale, 4)}
+                        fill={chaseAccentColor}
+                        stroke="#FFFFFF"
+                        strokeWidth={1.2 / camera.scale}
+                      />
+                    );
+                  }
+
+                  const segColor =
+                    zone === 'wall_chase' ? chaseAccentColor : screedColor;
+                  const segDash =
+                    zone === 'floor_screed'
+                      ? [7 / camera.scale, 5 / camera.scale]
+                      : zone === 'ceiling'
+                        ? [3 / camera.scale, 4 / camera.scale]
+                        : undefined;
+                  const segWidth =
+                    zone === 'wall_chase'
+                      ? baseLineW * 1.65
+                      : isSelected
+                        ? baseLineW * 1.35
+                        : baseLineW;
+
+                  return (
+                    <Line
+                      key={`${route.id}_s_${idx}`}
+                      points={[p0.x, p0.y, p1.x, p1.y]}
+                      stroke={segColor}
+                      strokeWidth={segWidth}
+                      dash={segDash}
+                      hitStrokeWidth={12 / camera.scale}
+                      lineCap="round"
+                      perfectDrawEnabled={false}
+                      shadowForStrokeEnabled={false}
+                    />
+                  );
+                })}
+              </Group>
+            );
+          })}
+
+          {activeFloor.mepNodes.map((node) => {
+            const layerState = layers[node.layer];
+            if (!layerState.visible) return null;
+            const isSelected = selection?.kind === 'mep_node' && selection.id === node.id;
+            const isHighlighted =
+              routeStartNodeId === node.id || hoveredMepNodeId === node.id;
+
+            return (
+              <Group key={node.id} opacity={layerState.opacity}>
+                <MepNodeSymbol2D
+                  node={node}
+                  selected={isSelected}
+                  highlighted={isHighlighted}
+                  scale={camera.scale}
+                  draggable={activeTool === 'select'}
+                  onSelect={() => {
+                    if (activeTool === 'select') {
+                      setSelection({ kind: 'mep_node', id: node.id });
+                    }
+                  }}
+                  onDragEnd={(pos) => {
+                    const wallSnap = snapMepNodeToWall(
+                      pos,
+                      activeFloor.walls,
+                      Math.max(26, 22 / camera.scale),
+                    );
+                    const finalPos2D = wallSnap.snapped ? wallSnap.position2D : pos;
+                    const room = findRoomAtPoint(finalPos2D, activeFloor.rooms, wallSnap.normal);
+                    updateMepNode(node.id, {
+                      position: {
+                        x: Math.round(finalPos2D.x * 10) / 10,
+                        y: Math.round(finalPos2D.y * 10) / 10,
+                        z: node.position.z,
+                      },
+                      wallId: wallSnap.wallId,
+                      normal: wallSnap.normal,
+                      roomId: room?.id,
+                    });
+                  }}
+                />
+              </Group>
+            );
+          })}
+        </Layer>
+
+        {/* Layer 4.9: Interactive Selected Room Polygon Handles (Vertices, Edges, "+" Midpoints) */}
+        {activeTool === 'select' && selectedRoom && structureLayer.visible && (
+          <Layer>
+            <RoomEditHandles2D
+              room={selectedRoom}
+              preview={roomEditPreview}
+              walls={activeFloor.walls}
+              rooms={activeFloor.rooms}
+              snap={snap}
+              scale={camera.scale}
+              onPreviewChange={setRoomEditPreview}
+              onCommitPoints={(nextPoints, msg) => {
+                updateRoom(selectedRoom.id, { points: nextPoints }, activeFloor.id);
+                if (msg) notify(msg, 'info');
+              }}
+              onInvalidEdit={(reason) => notify(reason, 'error')}
+            />
+          </Layer>
+        )}
+
+        {/* Layer 5: Live Drafting Previews, Snap Markers, Calibration & Ruler */}
+        <Layer listening={false}>
+          {/* Live Wall Preview */}
+          {activeTool === 'wall' && wallAnchor && activeWallPreviewEnd && (
+            <Group>
+              <Line
+                points={[
+                  wallAnchor.x,
+                  wallAnchor.y,
+                  activeWallPreviewEnd.x,
+                  activeWallPreviewEnd.y,
+                ]}
+                stroke="#0284C7"
+                strokeWidth={draft.wallThicknessCm}
+                opacity={0.32}
+                lineCap="butt"
+              />
+              <Line
+                points={[
+                  wallAnchor.x,
+                  wallAnchor.y,
+                  activeWallPreviewEnd.x,
+                  activeWallPreviewEnd.y,
+                ]}
+                stroke="#0284C7"
+                strokeWidth={1.6 / camera.scale}
+                dash={[6 / camera.scale, 4 / camera.scale]}
+              />
+              <Circle
+                x={wallAnchor.x}
+                y={wallAnchor.y}
+                radius={4 / camera.scale}
+                fill="#0284C7"
+              />
+              <Text
+                x={(wallAnchor.x + activeWallPreviewEnd.x) / 2}
+                y={(wallAnchor.y + activeWallPreviewEnd.y) / 2 - 18 / camera.scale}
+                text={`${formatLength(
+                  distance2D(wallAnchor, activeWallPreviewEnd),
+                  unit,
+                )} · ${Math.round(
+                  wallAngleDeg({ start: wallAnchor, end: activeWallPreviewEnd }),
+                )}°`}
+                fontSize={12 / camera.scale}
+                fontFamily="JetBrains Mono, Consolas, monospace"
+                fontStyle="bold"
+                fill="#0284C7"
+              />
+            </Group>
+          )}
+
+          {/* Live Opening Placement Ghost */}
+          {openingPreview && (
+            <OpeningSymbol2D
+              opening={{
+                id: 'preview',
+                wallId: openingPreview.wall.id,
+                offsetFromStart: openingPreview.offsetFromStart,
+                width: Math.min(draft.openingWidthCm, wallLength(openingPreview.wall)),
+                height: draft.openingHeightCm,
+                sillHeight: draft.openingSillCm,
+                type: draft.openingType,
+                swingDirection: 'left_in',
+              }}
+              wall={openingPreview.wall}
+              selected
+              scale={camera.scale}
+              onSelect={() => {}}
+              onDragOffset={() => {}}
+            />
+          )}
+
+          {/* Live Room Polygon Preview */}
+          {activeTool === 'room' && roomPoints.length > 0 && (
+            <Group>
+              <Line
+                points={[
+                  ...roomPoints.flatMap((p) => [p.x, p.y]),
+                  ...(hoverPoint ? [hoverPoint.x, hoverPoint.y] : []),
+                ]}
+                closed={roomPoints.length >= 2}
+                fill="rgba(2, 132, 199, 0.12)"
+                stroke="#0284C7"
+                strokeWidth={1.6 / camera.scale}
+                dash={[5 / camera.scale, 4 / camera.scale]}
+              />
+              {roomPoints.map((pt, idx) => (
+                <Circle
+                  key={`${pt.x}-${pt.y}-${idx}`}
+                  x={pt.x}
+                  y={pt.y}
+                  radius={(idx === 0 ? 6 : 3.5) / camera.scale}
+                  fill={idx === 0 ? '#FFFFFF' : '#0284C7'}
+                  stroke="#0284C7"
+                  strokeWidth={2 / camera.scale}
+                />
+              ))}
+            </Group>
+          )}
+
+          {/* Live 2-Point Calibration Line */}
+          {activeTool === 'calibrate' && calibrateStart && hoverPoint && (
+            <Group>
+              <Line
+                points={[calibrateStart.x, calibrateStart.y, hoverPoint.x, hoverPoint.y]}
+                stroke="#B45309"
+                strokeWidth={2 / camera.scale}
+                dash={[6 / camera.scale, 4 / camera.scale]}
+              />
+              <Circle
+                x={calibrateStart.x}
+                y={calibrateStart.y}
+                radius={5 / camera.scale}
+                fill="#B45309"
+              />
+              <Circle
+                x={hoverPoint.x}
+                y={hoverPoint.y}
+                radius={5 / camera.scale}
+                fill="#B45309"
+              />
+              <Text
+                x={(calibrateStart.x + hoverPoint.x) / 2}
+                y={(calibrateStart.y + hoverPoint.y) / 2 - 18 / camera.scale}
+                text={`Riferimento: ${(distance2D(calibrateStart, hoverPoint) / 100).toFixed(2)} m`}
+                fontSize={12 / camera.scale}
+                fontFamily="JetBrains Mono, Consolas, monospace"
+                fontStyle="bold"
+                fill="#B45309"
+              />
+            </Group>
+          )}
+
+          {/* Ruler Measurement Tool */}
+          {activeTool === 'measure' && measureSegment && (measureSegment.end || hoverPoint) && (
+            (() => {
+              const endPt = measureSegment.end ?? hoverPoint!;
+              const dist = distance2D(measureSegment.start, endPt);
+              const dx = Math.abs(endPt.x - measureSegment.start.x);
+              const dy = Math.abs(endPt.y - measureSegment.start.y);
+              return (
+                <Group>
+                  <Line
+                    points={[measureSegment.start.x, measureSegment.start.y, endPt.x, endPt.y]}
+                    stroke="#EA580C"
+                    strokeWidth={2 / camera.scale}
+                    dash={[5 / camera.scale, 3 / camera.scale]}
+                  />
+                  <Circle
+                    x={measureSegment.start.x}
+                    y={measureSegment.start.y}
+                    radius={4 / camera.scale}
+                    fill="#EA580C"
+                  />
+                  <Circle x={endPt.x} y={endPt.y} radius={4 / camera.scale} fill="#EA580C" />
+                  <Text
+                    x={(measureSegment.start.x + endPt.x) / 2}
+                    y={(measureSegment.start.y + endPt.y) / 2 - 20 / camera.scale}
+                    text={`${formatLength(dist, unit)}  (ΔX ${Math.round(dx)} · ΔY ${Math.round(dy)} cm)`}
+                    fontSize={12 / camera.scale}
+                    fontFamily="JetBrains Mono, Consolas, monospace"
+                    fontStyle="bold"
+                    fill="#EA580C"
+                  />
+                </Group>
+              );
+            })()
+          )}
+
+          {/* Live Furniture Ghost Preview */}
+          {activeTool === 'furniture' && hoverPoint && (() => {
+            const preset = getFurniturePreset(draft.furniturePresetKey);
+            const w = draft.furnitureWidthCm || preset.dimensions.w;
+            const d = draft.furnitureDepthCm || preset.dimensions.d;
+            const hw = w / 2;
+            const hd = d / 2;
+            const customPoly = getCustomFurniturePolygon2D(preset.key, w, d);
+            const isRound =
+              preset.key === 'dining_table_round' ||
+              preset.key === 'bar_stool' ||
+              preset.key === 'plant_pot' ||
+              ((preset.key === 'coffee_table' || preset.key === 'rug') &&
+                Math.abs(w - d) < 2);
+            return (
+              <Group x={hoverPoint.x} y={hoverPoint.y} opacity={0.65}>
+                {isRound ? (
+                  <Circle
+                    radius={Math.min(hw, hd)}
+                    fill={preset.color}
+                    stroke="#0284C7"
+                    strokeWidth={1.8 / camera.scale}
+                    dash={[5 / camera.scale, 3 / camera.scale]}
+                  />
+                ) : customPoly ? (
+                  <Line
+                    points={customPoly}
+                    closed
+                    fill={preset.color}
+                    stroke="#0284C7"
+                    strokeWidth={1.8 / camera.scale}
+                    dash={[5 / camera.scale, 3 / camera.scale]}
+                  />
+                ) : (
+                  <>
+                    <Rect
+                      x={-hw}
+                      y={-hd}
+                      width={w}
+                      height={d}
+                      fill={preset.color}
+                      stroke="#0284C7"
+                      strokeWidth={1.8 / camera.scale}
+                      dash={[5 / camera.scale, 3 / camera.scale]}
+                    />
+                    <Line
+                      points={[-hw, hd, hw, hd]}
+                      stroke="#0284C7"
+                      strokeWidth={3 / camera.scale}
+                    />
+                  </>
+                )}
+              </Group>
+            );
+          })()}
+
+          {/* Live MEP Node Ghost Preview */}
+          {activeTool === 'mep_node' && mepNodePreview && (
+            <Group opacity={0.75}>
+              <MepNodeSymbol2D
+                node={{
+                  id: 'preview_mep',
+                  layer: draft.mepNodeLayer,
+                  subtype: draft.mepNodeSubtype,
+                  position: mepNodePreview.position,
+                  normal: mepNodePreview.normal,
+                }}
+                selected={false}
+                highlighted
+                scale={camera.scale}
+              />
+            </Group>
+          )}
+
+          {/* Live MEP Route Preview (Node-to-Node orthogonal projection) */}
+          {activeTool === 'mep_route' &&
+            draft.mepRouteMode === 'node_to_node' &&
+            routeStartNodeId &&
+            hoverPoint &&
+            (() => {
+              const startNode = activeFloor.mepNodes.find((n) => n.id === routeStartNodeId);
+              if (!startNode) return null;
+              const targetNode = hoveredMepNodeId
+                ? activeFloor.mepNodes.find((n) => n.id === hoveredMepNodeId)
+                : null;
+              const end3D: Point3D = targetNode
+                ? targetNode.position
+                : { x: hoverPoint.x, y: hoverPoint.y, z: startNode.position.z };
+              const previewPts = buildOrthogonalRoutePoints(
+                startNode.position,
+                end3D,
+                draft.mepRouteProfile,
+              );
+              return (
+                <Line
+                  points={previewPts.flatMap((p) => [p.x, p.y])}
+                  stroke={LAYER_META[startNode.layer].color}
+                  strokeWidth={2.5 / camera.scale}
+                  dash={[6 / camera.scale, 4 / camera.scale]}
+                />
+              );
+            })()}
+
+          {/* Live MEP Route Preview (Manual Polyline) */}
+          {activeTool === 'mep_route' &&
+            draft.mepRouteMode === 'polyline' &&
+            routePolylinePts.length > 0 && (
+              <Group>
+                <Line
+                  points={[
+                    ...routePolylinePts.flatMap((p) => [p.x, p.y]),
+                    ...(hoverPoint ? [hoverPoint.x, hoverPoint.y] : []),
+                  ]}
+                  stroke={LAYER_META[draft.mepRouteLayer].color}
+                  strokeWidth={2.5 / camera.scale}
+                  dash={[6 / camera.scale, 4 / camera.scale]}
+                />
+                {routePolylinePts.map((pt, idx) => (
+                  <Circle
+                    key={`rp_${idx}`}
+                    x={pt.x}
+                    y={pt.y}
+                    radius={3.5 / camera.scale}
+                    fill={LAYER_META[draft.mepRouteLayer].color}
+                  />
+                ))}
+              </Group>
+            )}
+
+          {/* Magnetic Snap Cursor Indicator */}
+          {activeTool !== 'select' && hoverPoint && (
+            <Group x={hoverPoint.x} y={hoverPoint.y}>
+              {hoverSnapKind === 'endpoint' && (
+                <Rect
+                  x={-5 / camera.scale}
+                  y={-5 / camera.scale}
+                  width={10 / camera.scale}
+                  height={10 / camera.scale}
+                  stroke="#0284C7"
+                  strokeWidth={2 / camera.scale}
+                  fill="rgba(2, 132, 199, 0.15)"
+                />
+              )}
+              {hoverSnapKind === 'midpoint' && (
+                <Circle
+                  radius={5.5 / camera.scale}
+                  stroke="#15803D"
+                  strokeWidth={2 / camera.scale}
+                />
+              )}
+              {(hoverSnapKind === 'grid' || hoverSnapKind === 'ortho') && (
+                <>
+                  <Line
+                    points={[-6 / camera.scale, 0, 6 / camera.scale, 0]}
+                    stroke="#1E1F1D"
+                    strokeWidth={1.2 / camera.scale}
+                  />
+                  <Line
+                    points={[0, -6 / camera.scale, 0, 6 / camera.scale]}
+                    stroke="#1E1F1D"
+                    strokeWidth={1.2 / camera.scale}
+                  />
+                </>
+              )}
+            </Group>
+          )}
+        </Layer>
+      </Stage>
+    </div>
+  );
+}

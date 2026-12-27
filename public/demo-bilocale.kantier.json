@@ -1,0 +1,429 @@
+{
+  "meta": {
+    "schemaVersion": 2,
+    "name": "Bilocale Demo",
+    "createdAt": "2026-01-01T09:00:00.000Z",
+    "updatedAt": "2026-01-01T09:00:00.000Z",
+    "unit": "cm",
+    "hasGas": false
+  },
+  "layers": {
+    "structure": { "visible": true, "opacity": 1 },
+    "electrical": { "visible": true, "opacity": 1 },
+    "plumbing": { "visible": true, "opacity": 1 },
+    "heating": { "visible": true, "opacity": 1 },
+    "gas": { "visible": false, "opacity": 1 },
+    "furniture": { "visible": true, "opacity": 1 },
+    "annotations": { "visible": true, "opacity": 1 }
+  },
+  "floors": [
+    {
+      "id": "floor_pt",
+      "name": "Piano Terra",
+      "elevationCm": 0,
+      "slabThicknessCm": 20,
+      "floorplan": {
+        "dataUrl": null,
+        "fileName": null,
+        "naturalWidth": 0,
+        "naturalHeight": 0,
+        "opacity": 0.55,
+        "pixelsPerMeter": 100,
+        "offsetX": 0,
+        "offsetY": 0,
+        "locked": false
+      },
+      "walls": [
+        {
+          "id": "demo_w_north",
+          "start": { "x": 0, "y": 0 },
+          "end": { "x": 940, "y": 0 },
+          "thickness": 30,
+          "height": 270,
+          "type": "load_bearing",
+          "material": "white_plaster"
+        },
+        {
+          "id": "demo_w_east",
+          "start": { "x": 940, "y": 0 },
+          "end": { "x": 940, "y": 640 },
+          "thickness": 30,
+          "height": 270,
+          "type": "load_bearing",
+          "material": "white_plaster"
+        },
+        {
+          "id": "demo_w_south",
+          "start": { "x": 940, "y": 640 },
+          "end": { "x": 0, "y": 640 },
+          "thickness": 30,
+          "height": 270,
+          "type": "load_bearing",
+          "material": "white_plaster"
+        },
+        {
+          "id": "demo_w_west",
+          "start": { "x": 0, "y": 640 },
+          "end": { "x": 0, "y": 0 },
+          "thickness": 30,
+          "height": 270,
+          "type": "load_bearing",
+          "material": "white_plaster"
+        },
+        {
+          "id": "demo_w_part_main",
+          "start": { "x": 520, "y": 0 },
+          "end": { "x": 520, "y": 640 },
+          "thickness": 10,
+          "height": 270,
+          "type": "partition",
+          "material": "white_plaster"
+        },
+        {
+          "id": "demo_w_part_bath",
+          "start": { "x": 520, "y": 230 },
+          "end": { "x": 940, "y": 230 },
+          "thickness": 10,
+          "height": 270,
+          "type": "partition",
+          "material": "white_plaster"
+        }
+      ],
+      "openings": [
+        {
+          "id": "demo_op_entry",
+          "wallId": "demo_w_north",
+          "offsetFromStart": 120,
+          "width": 90,
+          "height": 210,
+          "sillHeight": 0,
+          "type": "door",
+          "swingDirection": "right_in"
+        },
+        {
+          "id": "demo_op_win_bath",
+          "wallId": "demo_w_north",
+          "offsetFromStart": 730,
+          "width": 100,
+          "height": 120,
+          "sillHeight": 110,
+          "type": "window",
+          "swingDirection": "right_in"
+        },
+        {
+          "id": "demo_op_win_bed",
+          "wallId": "demo_w_east",
+          "offsetFromStart": 430,
+          "width": 150,
+          "height": 150,
+          "sillHeight": 90,
+          "type": "window",
+          "swingDirection": "right_in"
+        },
+        {
+          "id": "demo_op_french_living",
+          "wallId": "demo_w_south",
+          "offsetFromStart": 680,
+          "width": 200,
+          "height": 220,
+          "sillHeight": 0,
+          "type": "french_door",
+          "swingDirection": "left_in"
+        },
+        {
+          "id": "demo_op_win_living",
+          "wallId": "demo_w_west",
+          "offsetFromStart": 320,
+          "width": 140,
+          "height": 140,
+          "sillHeight": 100,
+          "type": "window",
+          "swingDirection": "right_in"
+        },
+        {
+          "id": "demo_op_door_bath",
+          "wallId": "demo_w_part_main",
+          "offsetFromStart": 145,
+          "width": 80,
+          "height": 210,
+          "sillHeight": 0,
+          "type": "door",
+          "swingDirection": "right_in"
+        },
+        {
+          "id": "demo_op_door_bed",
+          "wallId": "demo_w_part_main",
+          "offsetFromStart": 320,
+          "width": 80,
+          "height": 210,
+          "sillHeight": 0,
+          "type": "door",
+          "swingDirection": "left_in"
+        }
+      ],
+      "rooms": [
+        {
+          "id": "demo_room_living",
+          "name": "Soggiorno / Cucina",
+          "type": "living",
+          "points": [
+            { "x": 15, "y": 15 },
+            { "x": 515, "y": 15 },
+            { "x": 515, "y": 625 },
+            { "x": 15, "y": 625 }
+          ],
+          "ceilingHeight": 270,
+          "floorMaterial": "wood_oak"
+        },
+        {
+          "id": "demo_room_bath",
+          "name": "Bagno",
+          "type": "bathroom",
+          "points": [
+            { "x": 525, "y": 15 },
+            { "x": 925, "y": 15 },
+            { "x": 925, "y": 225 },
+            { "x": 525, "y": 225 }
+          ],
+          "ceilingHeight": 270,
+          "floorMaterial": "gres_stone"
+        },
+        {
+          "id": "demo_room_bed",
+          "name": "Camera Matrimoniale",
+          "type": "bedroom",
+          "points": [
+            { "x": 525, "y": 235 },
+            { "x": 925, "y": 235 },
+            { "x": 925, "y": 625 },
+            { "x": 525, "y": 625 }
+          ],
+          "ceilingHeight": 270,
+          "floorMaterial": "wood_oak"
+        }
+      ],
+      "mepNodes": [
+        {
+          "id": "demo_mep_qg",
+          "layer": "electrical",
+          "subtype": "panel",
+          "label": "Quadro Generale",
+          "position": { "x": 45, "y": 15, "z": 150 },
+          "wallId": "demo_w_north",
+          "normal": { "x": 0, "y": 1 },
+          "circuit": "QG",
+          "roomId": "demo_room_living"
+        },
+        {
+          "id": "demo_mep_l_living",
+          "layer": "electrical",
+          "subtype": "light_point",
+          "label": "Luce Soggiorno",
+          "position": { "x": 265, "y": 320, "z": 270 },
+          "circuit": "L1 Luci",
+          "roomId": "demo_room_living",
+          "lightStyle": "ceiling"
+        },
+        {
+          "id": "demo_mep_l_bed",
+          "layer": "electrical",
+          "subtype": "light_point",
+          "label": "Luce Camera",
+          "position": { "x": 725, "y": 430, "z": 270 },
+          "circuit": "L1 Luci",
+          "roomId": "demo_room_bed",
+          "lightStyle": "ceiling"
+        },
+        {
+          "id": "demo_mep_l_bath",
+          "layer": "electrical",
+          "subtype": "light_point",
+          "label": "Luce Bagno",
+          "position": { "x": 725, "y": 120, "z": 270 },
+          "circuit": "L1 Luci",
+          "roomId": "demo_room_bath",
+          "lightStyle": "ceiling"
+        },
+        {
+          "id": "demo_mep_tv",
+          "layer": "electrical",
+          "subtype": "tv_antenna",
+          "label": "TV Soggiorno",
+          "position": { "x": 515, "y": 450, "z": 30 },
+          "wallId": "demo_w_part_main",
+          "normal": { "x": -1, "y": 0 },
+          "circuit": "TV",
+          "roomId": "demo_room_living"
+        },
+        {
+          "id": "demo_mep_hob",
+          "layer": "electrical",
+          "subtype": "induction_hob",
+          "label": "Induzione",
+          "position": { "x": 450, "y": 15, "z": 60 },
+          "wallId": "demo_w_north",
+          "normal": { "x": 0, "y": 1 },
+          "circuit": "I1 Induzione",
+          "roomId": "demo_room_living"
+        }
+      ],
+      "mepRoutes": [],
+      "furniture": [
+        {
+          "id": "demo_f_fridge",
+          "name": "Frigorifero",
+          "category": "kitchen",
+          "presetKey": "kitchen_fridge",
+          "mode": "box",
+          "dimensions": { "w": 60, "d": 60, "h": 200 },
+          "position": { "x": 240, "y": 45, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#C9C6BE"
+        },
+        {
+          "id": "demo_f_sink",
+          "name": "Lavello cucina",
+          "category": "kitchen",
+          "presetKey": "kitchen_sink",
+          "mode": "box",
+          "dimensions": { "w": 80, "d": 60, "h": 90 },
+          "position": { "x": 310, "y": 45, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#CBC8C0"
+        },
+        {
+          "id": "demo_f_base",
+          "name": "Base cucina",
+          "category": "kitchen",
+          "presetKey": "kitchen_base",
+          "mode": "box",
+          "dimensions": { "w": 60, "d": 60, "h": 90 },
+          "position": { "x": 380, "y": 45, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#D6D3CB"
+        },
+        {
+          "id": "demo_f_hob",
+          "name": "Piano a induzione",
+          "category": "kitchen",
+          "presetKey": "kitchen_hob",
+          "mode": "box",
+          "dimensions": { "w": 75, "d": 60, "h": 90 },
+          "position": { "x": 448, "y": 45, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#B8B4AA"
+        },
+        {
+          "id": "demo_f_table",
+          "name": "Tavolo da pranzo",
+          "category": "living",
+          "presetKey": "dining_table_rect",
+          "mode": "box",
+          "dimensions": { "w": 160, "d": 90, "h": 75 },
+          "position": { "x": 320, "y": 215, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#C8B8A2"
+        },
+        {
+          "id": "demo_f_sofa",
+          "name": "Divano lineare",
+          "category": "living",
+          "presetKey": "sofa_linear",
+          "mode": "box",
+          "dimensions": { "w": 210, "d": 95, "h": 85 },
+          "position": { "x": 195, "y": 450, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 270 },
+          "color": "#A39D93"
+        },
+        {
+          "id": "demo_f_coffee",
+          "name": "Tavolino basso",
+          "category": "living",
+          "presetKey": "coffee_table",
+          "mode": "box",
+          "dimensions": { "w": 100, "d": 60, "h": 42 },
+          "position": { "x": 325, "y": 450, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 90 },
+          "color": "#B8A996"
+        },
+        {
+          "id": "demo_f_tv",
+          "name": "Mobile TV",
+          "category": "living",
+          "presetKey": "tv_unit_with_tv",
+          "mode": "box",
+          "dimensions": { "w": 160, "d": 45, "h": 120 },
+          "position": { "x": 490, "y": 450, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 90 },
+          "color": "#8E8A82"
+        },
+        {
+          "id": "demo_f_bed",
+          "name": "Letto matrimoniale",
+          "category": "bedroom",
+          "presetKey": "bed_double",
+          "mode": "box",
+          "dimensions": { "w": 170, "d": 205, "h": 95 },
+          "position": { "x": 725, "y": 515, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 180 },
+          "color": "#CFCBC3"
+        },
+        {
+          "id": "demo_f_wardrobe",
+          "name": "Armadio scorrevole",
+          "category": "bedroom",
+          "presetKey": "wardrobe_sliding",
+          "mode": "box",
+          "dimensions": { "w": 220, "d": 60, "h": 240 },
+          "position": { "x": 775, "y": 270, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#D6D1C8"
+        },
+        {
+          "id": "demo_f_shower",
+          "name": "Box doccia",
+          "category": "bathroom",
+          "presetKey": "shower_box",
+          "mode": "box",
+          "dimensions": { "w": 90, "d": 90, "h": 205 },
+          "position": { "x": 875, "y": 65, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 0 },
+          "color": "#DCE5EA"
+        },
+        {
+          "id": "demo_f_vanity",
+          "name": "Mobile lavabo",
+          "category": "bathroom",
+          "presetKey": "vanity_sink",
+          "mode": "box",
+          "dimensions": { "w": 100, "d": 50, "h": 85 },
+          "position": { "x": 640, "y": 195, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 180 },
+          "color": "#D5D2CA"
+        },
+        {
+          "id": "demo_f_wc",
+          "name": "WC",
+          "category": "bathroom",
+          "presetKey": "wc",
+          "mode": "box",
+          "dimensions": { "w": 38, "d": 55, "h": 42 },
+          "position": { "x": 760, "y": 192, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 180 },
+          "color": "#ECEAE4"
+        },
+        {
+          "id": "demo_f_bidet",
+          "name": "Bidet",
+          "category": "bathroom",
+          "presetKey": "bidet",
+          "mode": "box",
+          "dimensions": { "w": 38, "d": 55, "h": 42 },
+          "position": { "x": 830, "y": 192, "z": 0 },
+          "rotation": { "x": 0, "y": 0, "z": 180 },
+          "color": "#ECEAE4"
+        }
+      ]
+    }
+  ]
+}
