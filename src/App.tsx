@@ -4,6 +4,7 @@ import { LeftToolbar } from '@/components/layout/LeftToolbar';
 import { RightInspector } from '@/components/layout/RightInspector';
 import { StatusBar } from '@/components/layout/StatusBar';
 import { ShortcutsModal } from '@/components/layout/ShortcutsModal';
+import { AutoMepModal } from '@/components/layout/AutoMepModal';
 import { UpdateBanner } from '@/components/layout/UpdateBanner';
 import { Canvas2D } from '@/components/viewport2d/Canvas2D';
 import { CalibrationModal } from '@/components/viewport2d/CalibrationModal';
@@ -340,6 +341,7 @@ export function App() {
       <StatusBar />
       <CalibrationModal />
       <ShortcutsModal />
+      <AutoMepModal />
       <UpdateBanner />
     </div>
   );

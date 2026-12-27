@@ -565,7 +565,7 @@ export function computeBom(
     const label = price.label ?? MEP_NODE_PRESETS[subtype].label;
     const note =
       bucket.autoCount > 0
-        ? `Di cui ${bucket.autoCount} suggerite da auto-routing`
+        ? `Di cui ${bucket.autoCount} generati automaticamente`
         : undefined;
     items.push(
       makeLine(

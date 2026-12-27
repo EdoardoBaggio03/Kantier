@@ -70,6 +70,7 @@ export interface UiStore {
   openDoorIds: Record<string, boolean>;
   hoveredDoorId: string | null;
   shortcutsModalOpen: boolean;
+  autoMepModalOpen: boolean;
   resetCamera3DCounter: number;
   invalidate3DCounter: number;
 
@@ -118,6 +119,7 @@ export interface UiStore {
   setHoveredDoorId: (id: string | null) => void;
   resetWalkDoors: () => void;
   setShortcutsModalOpen: (open: boolean) => void;
+  setAutoMepModalOpen: (open: boolean) => void;
   triggerResetCamera3D: () => void;
   triggerInvalidate3D: () => void;
 
@@ -205,6 +207,7 @@ export const useUiStore = create<UiStore>((set) => ({
   openDoorIds: {},
   hoveredDoorId: null,
   shortcutsModalOpen: false,
+  autoMepModalOpen: false,
   resetCamera3DCounter: 0,
   invalidate3DCounter: 0,
 
@@ -367,6 +370,7 @@ export const useUiStore = create<UiStore>((set) => ({
         : { openDoorIds: {}, hoveredDoorId: null },
     ),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
+  setAutoMepModalOpen: (autoMepModalOpen) => set({ autoMepModalOpen }),
   triggerResetCamera3D: () =>
     set((state) => ({ resetCamera3DCounter: state.resetCamera3DCounter + 1 })),
   triggerInvalidate3D: () =>

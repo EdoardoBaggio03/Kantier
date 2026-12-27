@@ -11,6 +11,7 @@ import {
   Box,
   Columns2,
   ScanEye,
+  Wand2,
   HelpCircle,
   ChevronDown,
   Layers,
@@ -80,6 +81,7 @@ export function TopBar() {
   const xrayEnabled = useUiStore((s) => s.xrayEnabled);
   const setXrayEnabled = useUiStore((s) => s.setXrayEnabled);
   const setShortcutsModalOpen = useUiStore((s) => s.setShortcutsModalOpen);
+  const setAutoMepModalOpen = useUiStore((s) => s.setAutoMepModalOpen);
   const configurations = useUiStore((s) => s.configurations);
   const setConfigurations = useUiStore((s) => s.setConfigurations);
   const activeConfigId = useUiStore((s) => s.activeConfigId);
@@ -597,6 +599,18 @@ export function TopBar() {
               );
             })}
           </div>
+        )}
+
+        {activeTab === 'project' && (
+          <button
+            type="button"
+            onClick={() => setAutoMepModalOpen(true)}
+            title="Posiziona automaticamente impianti MEP in base agli arredi"
+            className="flex items-center gap-1 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
+          >
+            <Wand2 className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Auto-impianti</span>
+          </button>
         )}
 
         {activeTab === 'project' && viewMode !== '2d' && (
