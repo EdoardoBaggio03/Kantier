@@ -51,6 +51,7 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
   effectiveOpacity,
   onSelect,
 }: OpeningMesh3DProps) {
+  const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
   const walkMode3D = useUiStore((s) => s.walkMode3D);
   const isOpen = useUiStore((s) => Boolean(s.openDoorIds[opening.id]));
   const isHovered = useUiStore((s) => s.hoveredDoorId === opening.id);
@@ -357,14 +358,28 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
               0.016,
             ]}
           />
-          <meshStandardMaterial
-            color={selected ? '#38BDF8' : '#BAE6FD'}
-            roughness={0.15}
-            metalness={0.1}
-            transparent
-            opacity={xrayEnabled ? 0.14 : 0.34}
-            depthWrite={false}
-          />
+          {renderRealistic && !xrayEnabled ? (
+            <meshPhysicalMaterial
+              color={selected ? '#38BDF8' : '#D4E9F4'}
+              roughness={0.06}
+              metalness={0.05}
+              ior={1.5}
+              reflectivity={0.9}
+              envMapIntensity={1.45}
+              transparent
+              opacity={0.25}
+              depthWrite={false}
+            />
+          ) : (
+            <meshStandardMaterial
+              color={selected ? '#38BDF8' : '#BAE6FD'}
+              roughness={0.15}
+              metalness={0.1}
+              transparent
+              opacity={xrayEnabled ? 0.14 : 0.34}
+              depthWrite={false}
+            />
+          )}
         </mesh>
       )}
 
@@ -411,13 +426,27 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
                   leafThicknessM + 0.004,
                 ]}
               />
-              <meshStandardMaterial
-                color="#BAE6FD"
-                roughness={0.15}
-                transparent
-                opacity={0.38}
-                depthWrite={false}
-              />
+              {renderRealistic && !xrayEnabled ? (
+                <meshPhysicalMaterial
+                  color="#D4E9F4"
+                  roughness={0.06}
+                  metalness={0.05}
+                  ior={1.5}
+                  reflectivity={0.9}
+                  envMapIntensity={1.45}
+                  transparent
+                  opacity={0.25}
+                  depthWrite={false}
+                />
+              ) : (
+                <meshStandardMaterial
+                  color="#BAE6FD"
+                  roughness={0.15}
+                  transparent
+                  opacity={0.38}
+                  depthWrite={false}
+                />
+              )}
             </mesh>
           )}
         </group>
@@ -458,7 +487,12 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
               userData={interactiveUserData}
             >
               <boxGeometry args={[0.11, 0.022, leafThicknessM + 0.055]} />
-              <meshStandardMaterial color="#52525B" roughness={0.35} metalness={0.65} />
+              <meshStandardMaterial
+                color="#52525B"
+                roughness={renderRealistic ? 0.2 : 0.35}
+                metalness={renderRealistic ? 0.85 : 0.65}
+                envMapIntensity={renderRealistic ? 1.3 : 1}
+              />
             </mesh>
 
             {hasGlass && (
@@ -477,13 +511,27 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
                     leafThicknessM + 0.004,
                   ]}
                 />
-                <meshStandardMaterial
-                  color="#BAE6FD"
-                  roughness={0.15}
-                  transparent
-                  opacity={0.38}
-                  depthWrite={false}
-                />
+                {renderRealistic && !xrayEnabled ? (
+                  <meshPhysicalMaterial
+                    color="#D4E9F4"
+                    roughness={0.06}
+                    metalness={0.05}
+                    ior={1.5}
+                    reflectivity={0.9}
+                    envMapIntensity={1.45}
+                    transparent
+                    opacity={0.25}
+                    depthWrite={false}
+                  />
+                ) : (
+                  <meshStandardMaterial
+                    color="#BAE6FD"
+                    roughness={0.15}
+                    transparent
+                    opacity={0.38}
+                    depthWrite={false}
+                  />
+                )}
               </mesh>
             )}
           </group>
@@ -529,13 +577,27 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
                     leafThicknessM + 0.004,
                   ]}
                 />
-                <meshStandardMaterial
-                  color="#BAE6FD"
-                  roughness={0.15}
-                  transparent
-                  opacity={0.38}
-                  depthWrite={false}
-                />
+                {renderRealistic && !xrayEnabled ? (
+                  <meshPhysicalMaterial
+                    color="#D4E9F4"
+                    roughness={0.06}
+                    metalness={0.05}
+                    ior={1.5}
+                    reflectivity={0.9}
+                    envMapIntensity={1.45}
+                    transparent
+                    opacity={0.25}
+                    depthWrite={false}
+                  />
+                ) : (
+                  <meshStandardMaterial
+                    color="#BAE6FD"
+                    roughness={0.15}
+                    transparent
+                    opacity={0.38}
+                    depthWrite={false}
+                  />
+                )}
               </mesh>
             </group>
           </group>
@@ -576,13 +638,27 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
                     leafThicknessM + 0.004,
                   ]}
                 />
-                <meshStandardMaterial
-                  color="#BAE6FD"
-                  roughness={0.15}
-                  transparent
-                  opacity={0.38}
-                  depthWrite={false}
-                />
+                {renderRealistic && !xrayEnabled ? (
+                  <meshPhysicalMaterial
+                    color="#D4E9F4"
+                    roughness={0.06}
+                    metalness={0.05}
+                    ior={1.5}
+                    reflectivity={0.9}
+                    envMapIntensity={1.45}
+                    transparent
+                    opacity={0.25}
+                    depthWrite={false}
+                  />
+                ) : (
+                  <meshStandardMaterial
+                    color="#BAE6FD"
+                    roughness={0.15}
+                    transparent
+                    opacity={0.38}
+                    depthWrite={false}
+                  />
+                )}
               </mesh>
             </group>
           </group>
@@ -691,6 +767,7 @@ export const WallMesh3D = memo(function WallMesh3D({
   onSelectOpening,
 }: WallMesh3DProps) {
   const wallGroupRef = useRef<THREE.Group>(null);
+  const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
   const transform = useMemo(() => getWallTransform3D(wall), [wall]);
 
   useEffect(() => {
@@ -748,9 +825,18 @@ export const WallMesh3D = memo(function WallMesh3D({
   const pbr = useMemo(
     () =>
       selectedWall || xrayEnabled
-        ? { color: baseColor, roughness: 0.9, metalness: 0.01, map: null }
-        : getPbrMaterialSpec(wall.material, baseColor),
-    [selectedWall, xrayEnabled, wall.material, baseColor],
+        ? {
+            color: baseColor,
+            roughness: 0.9,
+            metalness: 0.01,
+            map: null,
+            roughnessMap: null,
+            bumpMap: null,
+            bumpScale: 0,
+            envMapIntensity: 1,
+          }
+        : getPbrMaterialSpec(wall.material, baseColor, renderRealistic),
+    [selectedWall, xrayEnabled, wall.material, baseColor, renderRealistic],
   );
 
   const edgeColor = selectedWall
@@ -782,8 +868,12 @@ export const WallMesh3D = memo(function WallMesh3D({
           <meshStandardMaterial
             color={pbr.color}
             map={pbr.map}
+            roughnessMap={pbr.roughnessMap}
+            bumpMap={pbr.bumpMap}
+            bumpScale={pbr.bumpScale}
             roughness={pbr.roughness}
             metalness={pbr.metalness}
+            envMapIntensity={pbr.envMapIntensity}
             transparent={isTransparent}
             opacity={xrayWireframe && effectiveOpacity < 0.15 ? 0.35 : effectiveOpacity}
             depthWrite={!isTransparent}
@@ -793,15 +883,17 @@ export const WallMesh3D = memo(function WallMesh3D({
         </mesh>
       )}
 
-      {/* Architectural crisp edge overlay (always visible in X-Ray / selection, subtle otherwise) */}
-      <lineSegments geometry={edgesGeometry} raycast={NOOP_RAYCAST}>
-        <lineBasicMaterial
-          color={edgeColor}
-          transparent
-          opacity={selectedWall ? 1 : xrayEnabled ? 0.85 : 0.32}
-          depthWrite={false}
-        />
-      </lineSegments>
+      {/* Architectural crisp edge overlay (hidden in Realistic mode unless selected or X-Ray) */}
+      {(!renderRealistic || selectedWall || xrayEnabled) && (
+        <lineSegments geometry={edgesGeometry} raycast={NOOP_RAYCAST}>
+          <lineBasicMaterial
+            color={edgeColor}
+            transparent
+            opacity={selectedWall ? 1 : xrayEnabled ? 0.85 : 0.32}
+            depthWrite={false}
+          />
+        </lineSegments>
+      )}
 
       {/* Openings belonging to this wall */}
       {openings.map((op) => (

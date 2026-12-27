@@ -7,6 +7,7 @@ import type {
   DraftToolSettings,
   EditorTool,
   RenderQuality3D,
+  RenderStyle3D,
   RoofMode3D,
   SelectionTarget,
   SnapKind,
@@ -51,12 +52,14 @@ export interface UiStore {
   showMepLabels3D: boolean;
   highlightWallChases: boolean;
   showRadiant3D: boolean;
+  renderQuality: RenderStyle3D;
   renderQuality3D: RenderQuality3D;
   roofMode3D: RoofMode3D;
   renderMode3D: boolean;
   renderSunTimeHours: number;
   renderIndoorLights: boolean;
   preRenderSnapshot: {
+    renderQuality?: RenderStyle3D;
     roofMode3D: RoofMode3D;
     xrayEnabled: boolean;
     highlightWallChases: boolean;
@@ -108,6 +111,8 @@ export interface UiStore {
   setShowMepLabels3D: (show: boolean) => void;
   setHighlightWallChases: (highlight: boolean) => void;
   setShowRadiant3D: (show: boolean) => void;
+  setRenderQuality: (quality: RenderStyle3D) => void;
+  toggleRenderQuality: () => void;
   setRenderQuality3D: (quality: RenderQuality3D) => void;
   setRoofMode3D: (mode: RoofMode3D) => void;
   setRenderMode3D: (enabled: boolean) => void;
@@ -132,6 +137,27 @@ export interface UiStore {
 }
 
 let notifyTimer: number | null = null;
+
+const RENDER_QUALITY_STORAGE_KEY = 'kantier.renderQuality3d';
+
+function readSavedRenderQuality(): RenderStyle3D {
+  if (typeof window === 'undefined') return 'simple';
+  try {
+    const raw = window.localStorage.getItem(RENDER_QUALITY_STORAGE_KEY);
+    return raw === 'realistic' ? 'realistic' : 'simple';
+  } catch {
+    return 'simple';
+  }
+}
+
+function persistRenderQuality(quality: RenderStyle3D): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(RENDER_QUALITY_STORAGE_KEY, quality);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 export const useUiStore = create<UiStore>((set) => ({
   activeTool: 'select',
@@ -196,6 +222,7 @@ export const useUiStore = create<UiStore>((set) => ({
   showMepLabels3D: true,
   highlightWallChases: false,
   showRadiant3D: false,
+  renderQuality: readSavedRenderQuality(),
   renderQuality3D: 'normal',
   roofMode3D: 'auto',
   renderMode3D: false,
@@ -281,6 +308,27 @@ export const useUiStore = create<UiStore>((set) => ({
   setShowMepLabels3D: (showMepLabels3D) => set({ showMepLabels3D }),
   setHighlightWallChases: (highlightWallChases) => set({ highlightWallChases }),
   setShowRadiant3D: (showRadiant3D) => set({ showRadiant3D }),
+  setRenderQuality: (renderQuality) => {
+    persistRenderQuality(renderQuality);
+    set((state) => ({
+      renderQuality,
+      // Explicit user toggle overrides any automatic Render-mode revert
+      preRenderSnapshot: state.preRenderSnapshot
+        ? { ...state.preRenderSnapshot, renderQuality: undefined }
+        : null,
+    }));
+  },
+  toggleRenderQuality: () =>
+    set((state) => {
+      const next: RenderStyle3D = state.renderQuality === 'realistic' ? 'simple' : 'realistic';
+      persistRenderQuality(next);
+      return {
+        renderQuality: next,
+        preRenderSnapshot: state.preRenderSnapshot
+          ? { ...state.preRenderSnapshot, renderQuality: undefined }
+          : null,
+      };
+    }),
   setRenderQuality3D: (renderQuality3D) => set({ renderQuality3D }),
   setRoofMode3D: (roofMode3D) => set({ roofMode3D }),
   setRenderMode3D: (enabled) =>
@@ -290,6 +338,7 @@ export const useUiStore = create<UiStore>((set) => ({
         return {
           renderMode3D: true,
           preRenderSnapshot: {
+            renderQuality: state.renderQuality,
             roofMode3D: state.roofMode3D,
             xrayEnabled: state.xrayEnabled,
             highlightWallChases: state.highlightWallChases,
@@ -298,6 +347,7 @@ export const useUiStore = create<UiStore>((set) => ({
             showAllFloors3D: state.showAllFloors3D,
             showMepLabels3D: state.showMepLabels3D,
           },
+          renderQuality: 'realistic',
           roofMode3D: 'on',
           showAllFloors3D: true,
           xrayEnabled: false,
@@ -310,6 +360,7 @@ export const useUiStore = create<UiStore>((set) => ({
       const snap = state.preRenderSnapshot;
       return {
         renderMode3D: false,
+        renderQuality: snap?.renderQuality ?? state.renderQuality,
         roofMode3D: snap?.roofMode3D ?? state.roofMode3D,
         xrayEnabled: snap?.xrayEnabled ?? state.xrayEnabled,
         highlightWallChases: snap?.highlightWallChases ?? state.highlightWallChases,

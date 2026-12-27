@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { Canvas, useThree } from '@react-three/fiber';
 import type { ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Grid, OrbitControls, Sky } from '@react-three/drei';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { EffectComposer as EffectComposerImpl } from 'postprocessing';
 import {
   ScanEye,
   Grid3x3,
@@ -51,29 +51,23 @@ import { MepNetwork3D } from '@/components/viewport3d/MepNetwork3D';
 import { Furniture3D } from '@/components/viewport3d/Furniture3D';
 import { RoofAndCeilings3D } from '@/components/viewport3d/RoofAndCeilings3D';
 import { FirstPersonControls } from '@/components/viewport3d/FirstPersonControls';
+import {
+  PhysicalSkyDome3D,
+  ProceduralGrassGround3D,
+  ProceduralIblEnvironment3D,
+  RealisticPostProcessing3D,
+  RealisticSunLights3D,
+  RendererSetup3D,
+  computeBuildingShadowBounds,
+  computeSunAtmosphere,
+} from '@/components/viewport3d/RealisticLighting';
+import type { SunAtmosphereState } from '@/components/viewport3d/RealisticLighting';
 import type { FloorLevel, Opening, Point2D, Room } from '@/types/project';
-import type { RenderQuality3D, RoofMode3D } from '@/types/tools';
+import type { RenderQuality3D, RenderStyle3D, RoofMode3D } from '@/types/tools';
 
 const NOOP_RAYCAST = () => {};
 const EMPTY_OPENINGS: Opening[] = [];
 const EMPTY_CUTOUTS: Point2D[][] = [];
-
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-const _colorA = new THREE.Color();
-const _colorB = new THREE.Color();
-function lerpColorHex(hexA: string, hexB: string, t: number): string {
-  _colorA.set(hexA);
-  _colorB.set(hexB);
-  _colorA.lerp(_colorB, clamp01(t));
-  return `#${_colorA.getHexString()}`;
-}
 
 function formatSunTime(hours: number): string {
   const totalMinutes = Math.round(hours * 60);
@@ -82,186 +76,18 @@ function formatSunTime(hours: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-interface RenderSunLighting {
-  sunPosition: [number, number, number];
-  lightPosition: [number, number, number];
-  lightColor: string;
-  lightIntensity: number;
-  fillIntensity: number;
-  fillColor: string;
-  ambientIntensity: number;
-  ambientColor: string;
-  hemiSkyColor: string;
-  hemiGroundColor: string;
-  hemiIntensity: number;
-  fogColor: string;
-  turbidity: number;
-  rayleigh: number;
-  exposure: number;
-  envIntensity: number;
-  isNight: boolean;
-}
-
-function computeRenderSunLighting(
-  hours: number,
-  cx: number,
-  cz: number,
-): RenderSunLighting {
-  const h = Math.max(6, Math.min(21.5, hours));
-  const dayProgress = (h - 6) / 13.75; // 0 at 06:00, ~0.51 at 13:00, 1.0 at 19:45
-  const clampedDay = clamp01(dayProgress);
-
-  // Sweep East (+X) -> South (+Z) -> West (-X) -> twilight WNW
-  const azimuthRad = -Math.PI * 0.48 + Math.min(1.12, Math.max(0, dayProgress)) * Math.PI * 0.96;
-  const rawElevDeg =
-    h <= 19.75
-      ? Math.sin(clampedDay * Math.PI) * 62
-      : lerp(0, -6, clamp01((h - 19.75) / 1.75));
-  const elevRad = (Math.max(-6, rawElevDeg) * Math.PI) / 180;
-
-  const skyRadius = 100;
-  const cosElev = Math.cos(elevRad);
-  const sunX = Math.sin(azimuthRad) * cosElev * -1; // +X at morning, -X at evening
-  const sunY = Math.sin(elevRad);
-  const sunZ = Math.cos(azimuthRad) * cosElev; // +Z (South) around midday
-
-  const sunPosition: [number, number, number] = [
-    cx + sunX * skyRadius,
-    sunY * skyRadius,
-    cz + sunZ * skyRadius,
-  ];
-
-  // Keyframe factors: dawn (6..8), midday (8..18), sunset (18..19.75), night (19.75..21.5)
-  const goldenDawn = 1 - clamp01((h - 6.0) / 2.2);
-  const goldenDusk = clamp01((h - 17.5) / 2.1) * (1 - clamp01((h - 19.75) / 0.8));
-  const golden = Math.max(goldenDawn, goldenDusk);
-  const night = clamp01((h - 19.25) / 1.0);
-  const noonFactor = clamp01(Math.sin(clampedDay * Math.PI));
-
-  // Keep shadow light safely above horizon; smoothly switch to cool moonlight at night
-  const sunLightDist = 28;
-  const sunLightY = Math.max(5.5, Math.sin(Math.max(0.18, elevRad)) * sunLightDist);
-  const lightPosition: [number, number, number] =
-    night > 0.65
-      ? [cx - 14, 18, cz + 14]
-      : [cx + sunX * sunLightDist, sunLightY, cz + sunZ * sunLightDist];
-
-  let lightColor = lerpColorHex('#FFF6E8', '#FFFDF8', noonFactor);
-  lightColor = lerpColorHex(lightColor, '#FFA95C', golden * 0.85);
-  lightColor = lerpColorHex(lightColor, '#6E94D6', night);
-
-  const dayLightIntensity = lerp(1.05, 1.38, noonFactor);
-  const lightIntensity = lerp(
-    lerp(dayLightIntensity, 0.92, golden * 0.55),
-    0.12,
-    night,
-  );
-
-  const fillIntensity = lerp(lerp(0.28, 0.16, golden * 0.5), 0.06, night);
-  const fillColor = lerpColorHex('#DCE8F7', '#425B87', night);
-
-  const ambientIntensity = lerp(lerp(0.4, 0.28, golden * 0.6), 0.08, night);
-  const ambientColor = lerpColorHex(
-    lerpColorHex('#FAF8F3', '#FFDCC0', golden * 0.5),
-    '#263654',
-    night,
-  );
-
-  const hemiSkyColor = lerpColorHex(
-    lerpColorHex('#DCEAF8', '#F2C199', golden * 0.65),
-    '#384F75',
-    night,
-  );
-  const hemiGroundColor = lerpColorHex('#96A389', '#181E29', night);
-  const hemiIntensity = lerp(lerp(0.46, 0.34, golden * 0.4), 0.1, night);
-
-  let fogColor = lerpColorHex('#D8E6F2', '#EAD6C4', golden * 0.85);
-  fogColor = lerpColorHex(fogColor, '#162033', night);
-
-  const turbidity = lerp(lerp(2.6, 5.8, golden), 10, night);
-  const rayleigh = lerp(lerp(0.9, 2.2, golden), 0.25, night);
-
-  const exposure = lerp(lerp(1.03, 1.0, golden * 0.3), 1.12, night);
-  const envIntensity = lerp(lerp(0.45, 0.34, golden * 0.5), 0.1, night);
-
-  return {
-    sunPosition,
-    lightPosition,
-    lightColor,
-    lightIntensity,
-    fillIntensity,
-    fillColor,
-    ambientIntensity,
-    ambientColor,
-    hemiSkyColor,
-    hemiGroundColor,
-    hemiIntensity,
-    fogColor,
-    turbidity,
-    rayleigh,
-    exposure,
-    envIntensity,
-    isNight: h >= 20,
-  };
-}
-
-function RenderEnvironment3D({
-  renderMode,
-  exposure,
-  envIntensity,
-}: {
-  renderMode: boolean;
-  exposure: number;
-  envIntensity: number;
-}) {
-  const { gl, scene, invalidate } = useThree();
-
-  useEffect(() => {
-    gl.outputColorSpace = THREE.SRGBColorSpace;
-    gl.toneMapping = THREE.ACESFilmicToneMapping;
-    gl.toneMappingExposure = renderMode ? exposure : 1.0;
-    scene.environmentIntensity = renderMode ? envIntensity : 1.0;
-    invalidate();
-  }, [gl, scene, renderMode, exposure, envIntensity, invalidate]);
-
-  useEffect(() => {
-    if (!renderMode) {
-      scene.environment = null;
-      scene.environmentIntensity = 1.0;
-      invalidate();
-      return;
-    }
-
-    const pmrem = new THREE.PMREMGenerator(gl);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
-    pmrem.dispose();
-
-    scene.environment = envRT.texture;
-    invalidate();
-
-    return () => {
-      scene.environment = null;
-      scene.environmentIntensity = 1.0;
-      envRT.dispose();
-      invalidate();
-    };
-  }, [gl, scene, renderMode, invalidate]);
-
-  return null;
-}
-
 const GroundContactShadows3D = memo(function GroundContactShadows3D({
   cx,
   cz,
   scale,
   resolution,
+  opacity = 0.32,
 }: {
   cx: number;
   cz: number;
   scale: number;
   resolution: number;
+  opacity?: number;
 }) {
   return (
     <ContactShadows
@@ -271,7 +97,7 @@ const GroundContactShadows3D = memo(function GroundContactShadows3D({
       frames={1}
       far={0.75}
       blur={2.2}
-      opacity={0.32}
+      opacity={opacity}
       color="#1E2022"
       depthWrite={false}
     />
@@ -280,12 +106,14 @@ const GroundContactShadows3D = memo(function GroundContactShadows3D({
 
 function SnapshotController3D({
   captureRef,
+  composerRef,
   renderQuality,
 }: {
   captureRef: MutableRefObject<(() => string | null) | null>;
+  composerRef: MutableRefObject<EffectComposerImpl | null>;
   renderQuality: RenderQuality3D;
 }) {
-  const { gl, scene, camera, invalidate } = useThree();
+  const { gl, scene, camera, size, invalidate } = useThree();
 
   useEffect(() => {
     captureRef.current = () => {
@@ -302,15 +130,24 @@ function SnapshotController3D({
         }
       });
 
+      const composer = composerRef.current;
       try {
         gl.setPixelRatio(targetPixelRatio);
-        gl.render(scene, camera);
+        if (composer) {
+          composer.setSize(size.width, size.height, false);
+          composer.render(0);
+        } else {
+          gl.render(scene, camera);
+        }
         return gl.domElement.toDataURL('image/png');
       } finally {
         for (const obj of hidden) {
           obj.visible = true;
         }
         gl.setPixelRatio(prevPixelRatio);
+        if (composer) {
+          composer.setSize(size.width, size.height, false);
+        }
         invalidate();
       }
     };
@@ -318,7 +155,7 @@ function SnapshotController3D({
     return () => {
       captureRef.current = null;
     };
-  }, [gl, scene, camera, invalidate, captureRef, renderQuality]);
+  }, [gl, scene, camera, size.width, size.height, invalidate, captureRef, composerRef, renderQuality]);
 
   return null;
 }
@@ -349,14 +186,24 @@ const RoomFloorMesh3D = memo(function RoomFloorMesh3D({
   shadowsEnabled: boolean;
   onSelect: (id: string) => void;
 }) {
+  const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
   const geometry = useMemo(() => buildRoomFloorGeometry(room.points), [room.points]);
   const fallbackColor = ROOM_FLOOR_COLORS[room.type] ?? '#DFDCD2';
   const pbr = useMemo(
     () =>
       selected
-        ? { color: '#BAE6FD', roughness: 0.85, metalness: 0, map: null }
-        : getPbrMaterialSpec(room.floorMaterial, fallbackColor),
-    [selected, room.floorMaterial, fallbackColor],
+        ? {
+            color: '#BAE6FD',
+            roughness: 0.85,
+            metalness: 0,
+            map: null,
+            roughnessMap: null,
+            bumpMap: null,
+            bumpScale: 0,
+            envMapIntensity: 1,
+          }
+        : getPbrMaterialSpec(room.floorMaterial, fallbackColor, renderRealistic),
+    [selected, room.floorMaterial, fallbackColor, renderRealistic],
   );
 
   useEffect(() => {
@@ -389,8 +236,12 @@ const RoomFloorMesh3D = memo(function RoomFloorMesh3D({
       <meshStandardMaterial
         color={pbr.color}
         map={pbr.map}
+        roughnessMap={pbr.roughnessMap}
+        bumpMap={pbr.bumpMap}
+        bumpScale={pbr.bumpScale}
         roughness={pbr.roughness}
         metalness={pbr.metalness}
+        envMapIntensity={pbr.envMapIntensity}
         transparent={isTransparent}
         opacity={effectiveOpacity}
         depthWrite={!isTransparent}
@@ -643,6 +494,7 @@ function InvalidateOnChange() {
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const selection = useUiStore((s) => s.selection);
   const transformMode3D = useUiStore((s) => s.transformMode3D);
+  const renderQuality = useUiStore((s) => s.renderQuality);
   const renderQuality3D = useUiStore((s) => s.renderQuality3D);
   const roofMode3D = useUiStore((s) => s.roofMode3D);
   const renderMode3D = useUiStore((s) => s.renderMode3D);
@@ -669,6 +521,7 @@ function InvalidateOnChange() {
     checkFurnitureClashes,
     selection,
     transformMode3D,
+    renderQuality,
     renderQuality3D,
     roofMode3D,
     renderMode3D,
@@ -756,19 +609,15 @@ function ExteriorEnvironment3D({
   centerX,
   centerZ,
   shadowsEnabled,
-  sunPosition,
-  fogColor,
-  turbidity,
-  rayleigh,
+  realistic,
+  atmosphere,
 }: {
   groundFloor: FloorLevel | undefined;
   centerX: number;
   centerZ: number;
   shadowsEnabled: boolean;
-  sunPosition?: [number, number, number];
-  fogColor?: string;
-  turbidity?: number;
-  rayleigh?: number;
+  realistic: boolean;
+  atmosphere: SunAtmosphereState;
 }) {
   const apronBox = useMemo(() => {
     if (!groundFloor) return null;
@@ -801,29 +650,51 @@ function ExteriorEnvironment3D({
     };
   }, [groundFloor]);
 
+  const apronPbr = useMemo(
+    () => (realistic ? getPbrMaterialSpec('concrete', '#C8C4B8', true) : null),
+    [realistic],
+  );
+
   return (
     <group>
-      {/* 100% offline procedural sky shader from drei */}
-      <Sky
-        distance={450}
-        sunPosition={sunPosition ?? [centerX + 28, 34, centerZ + 22]}
-        turbidity={turbidity ?? 3.2}
-        rayleigh={rayleigh ?? 0.85}
-        mieCoefficient={0.004}
-        mieDirectionalG={0.78}
-      />
-      <fog attach="fog" args={[fogColor ?? '#DCE8F2', 34, 96]} />
+      {realistic ? (
+        <>
+          {/* 100% offline physical GLSL sky dome + dynamic horizon-matched exponential fog */}
+          <PhysicalSkyDome3D centerX={centerX} centerZ={centerZ} atmosphere={atmosphere} />
+          <fogExp2 attach="fog" args={[atmosphere.fogColor, atmosphere.fogDensity]} />
 
-      {/* Matte exterior lawn at Z = -15 cm */}
-      <mesh
-        position={[centerX, -0.15, centerZ]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        receiveShadow={shadowsEnabled}
-        raycast={NOOP_RAYCAST}
-      >
-        <planeGeometry args={[60, 60]} />
-        <meshStandardMaterial color="#98A88C" roughness={0.96} metalness={0} />
-      </mesh>
+          {/* Multi-scale procedural grass lawn with radial fade into horizon */}
+          <ProceduralGrassGround3D
+            centerX={centerX}
+            centerZ={centerZ}
+            horizonColor={atmosphere.horizonColor}
+            shadowsEnabled={shadowsEnabled}
+          />
+        </>
+      ) : (
+        <>
+          {/* Lightweight procedural sky & matte lawn for Simple mode */}
+          <Sky
+            distance={450}
+            sunPosition={[centerX + 28, 34, centerZ + 22]}
+            turbidity={3.2}
+            rayleigh={0.85}
+            mieCoefficient={0.004}
+            mieDirectionalG={0.78}
+          />
+          <fog attach="fog" args={['#DCE8F2', 34, 96]} />
+
+          <mesh
+            position={[centerX, -0.15, centerZ]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            receiveShadow={shadowsEnabled}
+            raycast={NOOP_RAYCAST}
+          >
+            <planeGeometry args={[60, 60]} />
+            <meshStandardMaterial color="#98A88C" roughness={0.96} metalness={0} />
+          </mesh>
+        </>
+      )}
 
       {/* Perimeter concrete sidewalk apron (-14.8 cm .. -1.2 cm) */}
       {apronBox && (
@@ -833,7 +704,16 @@ function ExteriorEnvironment3D({
           raycast={NOOP_RAYCAST}
         >
           <boxGeometry args={[apronBox.w, 0.136, apronBox.d]} />
-          <meshStandardMaterial color="#C8C4B8" roughness={0.92} metalness={0} />
+          <meshStandardMaterial
+            color={apronPbr ? apronPbr.color : '#C8C4B8'}
+            map={apronPbr?.map ?? null}
+            roughnessMap={apronPbr?.roughnessMap ?? null}
+            bumpMap={apronPbr?.bumpMap ?? null}
+            bumpScale={apronPbr?.bumpScale ?? 0}
+            roughness={apronPbr ? apronPbr.roughness : 0.92}
+            metalness={0}
+            envMapIntensity={apronPbr ? apronPbr.envMapIntensity : 1}
+          />
         </mesh>
       )}
     </group>
@@ -852,13 +732,16 @@ function ArchitecturalSceneContent({
   isTakingSnapshotRef: MutableRefObject<boolean>;
 }) {
   const orbitRef = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const composerRef = useRef<EffectComposerImpl | null>(null);
   const savedTargetRef = useRef<THREE.Vector3 | null>(null);
   const hasInitializedRef = useRef(false);
+  const [postProcFallback, setPostProcFallback] = useState(false);
 
   const floors = useProjectStore((s) => s.project.floors);
   const structureLayer = useProjectStore((s) => s.project.layers.structure);
   const activeFloorId = useUiStore((s) => s.activeFloorId);
   const showAllFloors3D = useUiStore((s) => s.showAllFloors3D);
+  const renderQuality = useUiStore((s) => s.renderQuality);
   const renderQuality3D = useUiStore((s) => s.renderQuality3D);
   const roofMode3D = useUiStore((s) => s.roofMode3D);
   const renderMode3D = useUiStore((s) => s.renderMode3D);
@@ -867,6 +750,10 @@ function ArchitecturalSceneContent({
   const xrayEnabled = useUiStore((s) => s.xrayEnabled);
   const xrayOpacity = useUiStore((s) => s.xrayOpacity);
   const xrayWireframe = useUiStore((s) => s.xrayWireframe);
+
+  const handlePostProcFallback = useCallback(() => {
+    setPostProcFallback(true);
+  }, []);
 
   const activeFloor = useMemo(
     () => floors.find((f) => f.id === activeFloorId) ?? floors[0]!,
@@ -918,18 +805,27 @@ function ArchitecturalSceneContent({
   }, []);
 
   const [cx, , cz] = bounds.center;
+  const isRealistic = renderQuality === 'realistic';
+  const antialias = renderQuality3D !== 'eco';
+  const postProcessingActive = isRealistic && !postProcFallback && renderQuality3D !== 'eco';
+  const shadowsEnabled = isRealistic || renderQuality3D !== 'eco';
+  const shadowBounds = useMemo(() => computeBuildingShadowBounds(visibleFloors), [visibleFloors]);
   const shadowExtent = Math.max(14, bounds.radiusM * 2.2);
   const contactScale = Math.max(18, Math.ceil(bounds.radiusM * 2.8));
-  const shadowsEnabled = renderQuality3D !== 'eco';
-  const shadowMapSize: [number, number] =
-    renderQuality3D === 'high' ? [2048, 2048] : [1024, 1024];
+  const shadowMapSize: [number, number] = isRealistic
+    ? renderQuality3D === 'eco'
+      ? [1024, 1024]
+      : [2048, 2048]
+    : renderQuality3D === 'high'
+      ? [2048, 2048]
+      : [1024, 1024];
 
   const showRoofAndCeilings =
     renderMode3D || roofMode3D === 'on' || (roofMode3D === 'auto' && walkMode3D);
-  const showExterior = renderMode3D || walkMode3D || roofMode3D === 'on';
+  const showExterior = isRealistic || renderMode3D || walkMode3D || roofMode3D === 'on';
 
-  const sunState = useMemo(
-    () => computeRenderSunLighting(renderSunTimeHours, cx, cz),
+  const atmosphere = useMemo(
+    () => computeSunAtmosphere(renderSunTimeHours, cx, cz),
     [renderSunTimeHours, cx, cz],
   );
 
@@ -937,43 +833,65 @@ function ArchitecturalSceneContent({
     <>
       {!showExterior && <color attach="background" args={['#EAE8E1']} />}
       <InvalidateOnChange />
-      <RenderEnvironment3D
-        renderMode={renderMode3D}
-        exposure={sunState.exposure}
-        envIntensity={sunState.envIntensity}
+      <RendererSetup3D
+        realistic={isRealistic}
+        postProcessingActive={postProcessingActive}
+        exposure={atmosphere.exposure}
+        onContextLost={handlePostProcFallback}
       />
-      <SnapshotController3D captureRef={captureRef} renderQuality={renderQuality3D} />
+      <SnapshotController3D
+        captureRef={captureRef}
+        composerRef={composerRef}
+        renderQuality={renderQuality3D}
+      />
 
-      <ambientLight
-        intensity={renderMode3D ? sunState.ambientIntensity : showExterior ? 0.62 : 0.55}
-        color={renderMode3D ? sunState.ambientColor : '#FAF9F5'}
-      />
-      <hemisphereLight
-        args={[
-          renderMode3D ? sunState.hemiSkyColor : showExterior ? '#F0F6FC' : '#FFFFFF',
-          renderMode3D ? sunState.hemiGroundColor : showExterior ? '#9DA88F' : '#CFCBC0',
-          renderMode3D ? sunState.hemiIntensity : 0.58,
-        ]}
-      />
-      <directionalLight
-        position={renderMode3D ? sunState.lightPosition : [cx + 14, 22, cz + 12]}
-        intensity={renderMode3D ? sunState.lightIntensity : 1.08}
-        color={renderMode3D ? sunState.lightColor : '#FFFDF8'}
-        castShadow={shadowsEnabled}
-        shadow-mapSize={shadowMapSize}
-        shadow-bias={-0.0004}
-        shadow-camera-near={1}
-        shadow-camera-far={70}
-        shadow-camera-left={-shadowExtent}
-        shadow-camera-right={shadowExtent}
-        shadow-camera-top={shadowExtent}
-        shadow-camera-bottom={-shadowExtent}
-      />
-      <directionalLight
-        position={[cx - 12, 12, cz - 10]}
-        intensity={renderMode3D ? sunState.fillIntensity : 0.34}
-        color={renderMode3D ? sunState.fillColor : '#E6EEF5'}
-      />
+      {isRealistic ? (
+        <>
+          <ProceduralIblEnvironment3D
+            sunTimeHours={renderSunTimeHours}
+            atmosphere={atmosphere}
+          />
+          <RealisticSunLights3D
+            atmosphere={atmosphere}
+            shadowBounds={shadowBounds}
+            shadowsEnabled={shadowsEnabled}
+            shadowMapSize={shadowMapSize}
+          />
+        </>
+      ) : (
+        <>
+          <ambientLight
+            intensity={showExterior ? 0.62 : 0.55}
+            color="#FAF9F5"
+          />
+          <hemisphereLight
+            args={[
+              showExterior ? '#F0F6FC' : '#FFFFFF',
+              showExterior ? '#9DA88F' : '#CFCBC0',
+              0.58,
+            ]}
+          />
+          <directionalLight
+            position={[cx + 14, 22, cz + 12]}
+            intensity={1.08}
+            color="#FFFDF8"
+            castShadow={shadowsEnabled}
+            shadow-mapSize={shadowMapSize}
+            shadow-bias={-0.0004}
+            shadow-camera-near={1}
+            shadow-camera-far={70}
+            shadow-camera-left={-shadowExtent}
+            shadow-camera-right={shadowExtent}
+            shadow-camera-top={shadowExtent}
+            shadow-camera-bottom={-shadowExtent}
+          />
+          <directionalLight
+            position={[cx - 12, 12, cz - 10]}
+            intensity={0.34}
+            color="#E6EEF5"
+          />
+        </>
+      )}
 
       {showExterior ? (
         <ExteriorEnvironment3D
@@ -981,10 +899,8 @@ function ArchitecturalSceneContent({
           centerX={cx}
           centerZ={cz}
           shadowsEnabled={shadowsEnabled}
-          sunPosition={renderMode3D ? sunState.sunPosition : undefined}
-          fogColor={renderMode3D ? sunState.fogColor : undefined}
-          turbidity={renderMode3D ? sunState.turbidity : undefined}
-          rayleigh={renderMode3D ? sunState.rayleigh : undefined}
+          realistic={isRealistic}
+          atmosphere={atmosphere}
         />
       ) : (
         <>
@@ -1016,13 +932,14 @@ function ArchitecturalSceneContent({
         </>
       )}
 
-      {/* Soft single-frame ground contact shadows in Render Mode (Normale & Alta only) */}
-      {renderMode3D && shadowsEnabled && (
+      {/* Soft single-frame ground contact shadows in Realistic / Render mode */}
+      {(isRealistic || renderMode3D) && shadowsEnabled && (
         <GroundContactShadows3D
           cx={cx}
           cz={cz}
           scale={contactScale}
           resolution={renderQuality3D === 'high' ? 512 : 256}
+          opacity={postProcessingActive ? 0.2 : 0.34}
         />
       )}
 
@@ -1051,6 +968,15 @@ function ArchitecturalSceneContent({
         />
       )}
 
+      {postProcessingActive && (
+        <RealisticPostProcessing3D
+          composerRef={composerRef}
+          antialias={antialias}
+          qualityTier={renderQuality3D}
+          onFallback={handlePostProcFallback}
+        />
+      )}
+
       {walkMode3D ? (
         <FirstPersonControls
           floors={floors}
@@ -1069,6 +995,19 @@ function ArchitecturalSceneContent({
     </>
   );
 }
+
+const RENDER_STYLE_OPTIONS: { id: RenderStyle3D; label: string; title: string }[] = [
+  {
+    id: 'simple',
+    label: 'Semplice',
+    title: 'Resa CAD leggera e nitida per il disegno tecnico',
+  },
+  {
+    id: 'realistic',
+    label: 'Realistico',
+    title: 'Resa architettonica 100% offline: AgX, cielo fisico, IBL, PBR, ombre morbide e AO',
+  },
+];
 
 const QUALITY_OPTIONS: { id: RenderQuality3D; label: string; title: string }[] = [
   { id: 'eco', label: 'Eco', title: 'Massima fluidità: DPR 1x, ombre e antialias disattivati' },
@@ -1125,6 +1064,8 @@ export function Scene3D() {
   const setHighlightWallChases = useUiStore((s) => s.setHighlightWallChases);
   const showRadiant3D = useUiStore((s) => s.showRadiant3D);
   const setShowRadiant3D = useUiStore((s) => s.setShowRadiant3D);
+  const renderQuality = useUiStore((s) => s.renderQuality);
+  const setRenderQuality = useUiStore((s) => s.setRenderQuality);
   const renderQuality3D = useUiStore((s) => s.renderQuality3D);
   const setRenderQuality3D = useUiStore((s) => s.setRenderQuality3D);
   const roofMode3D = useUiStore((s) => s.roofMode3D);
@@ -1240,10 +1181,15 @@ export function Scene3D() {
     setRenderQuality3D(next);
   };
 
+  const isRealistic = renderQuality === 'realistic';
   const canvasDpr: number | [number, number] =
-    renderQuality3D === 'eco' ? 1 : renderQuality3D === 'high' ? [1, 1.5] : [1, 1.25];
+    renderQuality3D === 'eco'
+      ? 1
+      : isRealistic || renderQuality3D === 'high'
+        ? [1, 1.5]
+        : [1, 1.25];
   const antialias = renderQuality3D !== 'eco';
-  const shadowsEnabled = renderQuality3D !== 'eco';
+  const shadowsEnabled = isRealistic || renderQuality3D !== 'eco';
 
   return (
     <div
@@ -1252,8 +1198,82 @@ export function Scene3D() {
     >
       {walkMode3D ? (
         <>
-          {/* Minimal First-Person Exit & Snapshot Controls */}
-          <div className="absolute right-3 top-3 z-30 flex items-center gap-1.5">
+          {/* Minimal First-Person Exit, Quality & Snapshot Controls */}
+          <div
+            className="absolute right-3 top-3 z-30 flex flex-wrap items-center gap-1.5"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {/* Semplice | Realistico Segmented Switch in Walk Mode */}
+            <div
+              className="flex items-center rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 p-0.5 shadow-sm"
+              title="Qualità grafica 3D (Semplice / Realistico)"
+            >
+              {RENDER_STYLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRenderQuality(opt.id);
+                  }}
+                  title={opt.title}
+                  className={`rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    renderQuality === opt.id
+                      ? 'bg-ink-primary text-white'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {isRealistic && (
+              <>
+                <div
+                  className="flex items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2 py-0.5 shadow-sm"
+                  title="Ora del giorno: regola posizione del sole, colore del cielo e luci"
+                >
+                  {renderSunTimeHours >= 20 ? (
+                    <Moon className="h-3.5 w-3.5 text-indigo-600" />
+                  ) : (
+                    <Sun className="h-3.5 w-3.5 text-amber-600" />
+                  )}
+                  <input
+                    type="range"
+                    min={6}
+                    max={21.5}
+                    step={0.25}
+                    value={renderSunTimeHours}
+                    onChange={(e) => setRenderSunTimeHours(Number(e.target.value))}
+                    aria-label="Ora del giorno"
+                    className="w-20 accent-amber-600"
+                  />
+                  <span className="w-9 text-right font-mono text-[10px] font-semibold text-ink-primary tabular-nums">
+                    {formatSunTime(renderSunTimeHours)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRenderIndoorLights(!renderIndoorLights);
+                  }}
+                  title="Accendi/Spegni le luci interne calde (~2900K) sui punti luce"
+                  className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] font-medium shadow-sm transition-colors ${
+                    renderIndoorLights
+                      ? 'border-amber-400 bg-amber-50/95 text-amber-800'
+                      : 'border-canvas-borderStrong bg-canvas-surface/95 text-ink-muted hover:text-ink-primary'
+                  }`}
+                >
+                  <Lightbulb className="h-3.5 w-3.5" />
+                  <span>Luci</span>
+                </button>
+              </>
+            )}
+
             <span className="rounded-sm border border-canvas-borderStrong bg-canvas-surface/90 px-2 py-1 font-mono text-[10px] text-ink-primary shadow-sm">
               Quota Z: {(walkFootZCm / 100).toFixed(2)} m
             </span>
@@ -1346,7 +1366,7 @@ export function Scene3D() {
           <button
             type="button"
             onClick={() => setRenderMode3D(!renderMode3D)}
-            title="Attiva/Disattiva Modalità Render realistica (100% offline: ACES Filmic, cielo/sole, luci interne, riflessi procedurali)"
+            title="Attiva/Disattiva Modalità Render fotografica (nasconde overlay CAD, tetto ON e resa Realistica)"
             className={`flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
               renderMode3D
                 ? 'border-amber-600 bg-amber-600 text-white hover:bg-amber-700'
@@ -1357,8 +1377,30 @@ export function Scene3D() {
             <span>Render</span>
           </button>
 
-          {/* Render Mode Inline Controls: Time of Day & Indoor Lights */}
-          {renderMode3D && (
+          {/* Compact Semplice | Realistico Segmented Control */}
+          <div
+            className="flex items-center rounded-sm border border-canvas-border bg-canvas-panel p-0.5"
+            title="Qualità grafica 3D: Semplice (CAD veloce) o Realistico (PBR, cielo fisico, IBL, AO)"
+          >
+            {RENDER_STYLE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setRenderQuality(opt.id)}
+                title={opt.title}
+                className={`rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  renderQuality === opt.id
+                    ? 'bg-ink-primary text-white'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Time of Day & Indoor Lights Controls (shared across Orbit Realistic & Render Mode) */}
+          {isRealistic && (
             <>
               <div
                 className="flex items-center gap-1.5 rounded-sm border border-canvas-border bg-canvas-panel px-2 py-0.5"
@@ -1387,7 +1429,7 @@ export function Scene3D() {
               <button
                 type="button"
                 onClick={() => setRenderIndoorLights(!renderIndoorLights)}
-                title="Accendi/Spegni le luci interne reali (~3000K) sui punti luce"
+                title="Accendi/Spegni le luci interne reali (~2900K) sui punti luce"
                 className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-[11px] font-medium transition-colors ${
                   renderIndoorLights
                     ? 'border-amber-400 bg-amber-50 text-amber-800'
@@ -1683,7 +1725,7 @@ export function Scene3D() {
       <Canvas
         key={antialias ? 'gpu_aa' : 'gpu_eco'}
         frameloop="demand"
-        shadows={shadowsEnabled}
+        shadows={shadowsEnabled ? 'soft' : false}
         dpr={canvasDpr}
         gl={{
           powerPreference: 'high-performance',

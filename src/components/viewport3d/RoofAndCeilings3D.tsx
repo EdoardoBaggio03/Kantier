@@ -2,7 +2,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { CM_TO_M, getWallTransform3D } from '@/engine/wallExtrusion';
 import { wallLength } from '@/engine/geometry';
-import { getPbrMaterialSpec } from '@/engine/pbrMaterials';
+import { getBleachedWoodPbrSpec, getPbrMaterialSpec } from '@/engine/pbrMaterials';
+import { useUiStore } from '@/store/useUiStore';
 import type { FloorLevel, Point2D } from '@/types/project';
 
 const NOOP_RAYCAST = () => {};
@@ -209,8 +210,12 @@ interface WallInfillEntry {
   rotationY: number;
   color: string;
   map: THREE.CanvasTexture | null;
+  roughnessMap: THREE.CanvasTexture | null;
+  bumpMap: THREE.CanvasTexture | null;
+  bumpScale: number;
   roughness: number;
   metalness: number;
+  envMapIntensity: number;
 }
 
 interface BeamEntry {
@@ -256,8 +261,13 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
   xrayWireframe,
 }: RoofAndCeilings3DProps) {
   const rafterInstRef = useRef<THREE.InstancedMesh>(null);
+  const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
 
   const bleachedDeckMap = useMemo(() => createBleachedWoodPlankTexture(), []);
+  const bleachedWoodPbr = useMemo(
+    () => getBleachedWoodPbrSpec(renderRealistic),
+    [renderRealistic],
+  );
   useEffect(() => {
     return () => {
       bleachedDeckMap?.dispose();
@@ -556,8 +566,17 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
       const tf = getWallTransform3D(wall);
       const baseColor = wall.type === 'load_bearing' ? '#C8C4BB' : '#E5E2D9';
       const pbr = xrayEnabled
-        ? { color: baseColor, roughness: 0.9, metalness: 0.01, map: null }
-        : getPbrMaterialSpec(wall.material, baseColor);
+        ? {
+            color: baseColor,
+            roughness: 0.9,
+            metalness: 0.01,
+            map: null,
+            roughnessMap: null,
+            bumpMap: null,
+            bumpScale: 0,
+            envMapIntensity: 1,
+          }
+        : getPbrMaterialSpec(wall.material, baseColor, renderRealistic);
 
       infills.push({
         key: `infill_${wall.id}`,
@@ -566,8 +585,12 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
         rotationY: tf.rotationY,
         color: pbr.color,
         map: pbr.map,
+        roughnessMap: pbr.roughnessMap,
+        bumpMap: pbr.bumpMap,
+        bumpScale: pbr.bumpScale,
         roughness: pbr.roughness,
         metalness: pbr.metalness,
+        envMapIntensity: pbr.envMapIntensity,
       });
     }
 
@@ -601,7 +624,7 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
       flashings,
       infills,
     };
-  }, [topFloor, xrayEnabled]);
+  }, [topFloor, xrayEnabled, renderRealistic]);
 
   useLayoutEffect(() => {
     const inst = rafterInstRef.current;
@@ -827,9 +850,18 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
   const porticoBeamPbr = useMemo(
     () =>
       xrayEnabled
-        ? { color: PORTICO_PLASTER_COLOR, roughness: 0.9, metalness: 0, map: null }
-        : getPbrMaterialSpec('raw_plaster', PORTICO_PLASTER_COLOR),
-    [xrayEnabled],
+        ? {
+            color: PORTICO_PLASTER_COLOR,
+            roughness: 0.9,
+            metalness: 0,
+            map: null,
+            roughnessMap: null,
+            bumpMap: null,
+            bumpScale: 0,
+            envMapIntensity: 1,
+          }
+        : getPbrMaterialSpec('raw_plaster', PORTICO_PLASTER_COLOR, renderRealistic),
+    [xrayEnabled, renderRealistic],
   );
 
   useEffect(() => {
@@ -859,10 +891,22 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
             raycast={NOOP_RAYCAST}
           >
             <meshStandardMaterial
-              color={bleachedDeckMap && !xrayEnabled ? '#FFFFFF' : BLEACHED_DECK_COLOR}
-              map={xrayEnabled ? null : bleachedDeckMap}
-              roughness={0.86}
+              color={
+                xrayEnabled
+                  ? BLEACHED_DECK_COLOR
+                  : renderRealistic
+                    ? bleachedWoodPbr.color
+                    : bleachedDeckMap
+                      ? '#FFFFFF'
+                      : BLEACHED_DECK_COLOR
+              }
+              map={xrayEnabled ? null : renderRealistic ? bleachedWoodPbr.map : bleachedDeckMap}
+              roughnessMap={xrayEnabled || !renderRealistic ? null : bleachedWoodPbr.roughnessMap}
+              bumpMap={xrayEnabled || !renderRealistic ? null : bleachedWoodPbr.bumpMap}
+              bumpScale={renderRealistic ? bleachedWoodPbr.bumpScale : 0}
+              roughness={renderRealistic && !xrayEnabled ? bleachedWoodPbr.roughness : 0.86}
               metalness={0}
+              envMapIntensity={renderRealistic ? bleachedWoodPbr.envMapIntensity : 1}
               transparent={isTransparent}
               opacity={effectiveOpacity}
               depthWrite={!isTransparent}
@@ -897,8 +941,9 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
           >
             <meshStandardMaterial
               color={FLASHING_DARK_COLOR}
-              roughness={0.46}
-              metalness={0.32}
+              roughness={renderRealistic ? 0.34 : 0.46}
+              metalness={renderRealistic ? 0.54 : 0.32}
+              envMapIntensity={renderRealistic ? 1.15 : 1}
               transparent={isTransparent}
               opacity={effectiveOpacity}
               depthWrite={!isTransparent}
@@ -917,8 +962,12 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
             >
               <meshStandardMaterial
                 color={BLEACHED_RAFTER_COLOR}
-                roughness={0.84}
+                roughnessMap={xrayEnabled || !renderRealistic ? null : bleachedWoodPbr.roughnessMap}
+                bumpMap={xrayEnabled || !renderRealistic ? null : bleachedWoodPbr.bumpMap}
+                bumpScale={renderRealistic ? 0.004 : 0}
+                roughness={renderRealistic && !xrayEnabled ? 1.0 : 0.84}
                 metalness={0}
+                envMapIntensity={renderRealistic ? 0.65 : 1}
                 transparent={isTransparent}
                 opacity={effectiveOpacity}
                 depthWrite={!isTransparent}
@@ -963,8 +1012,9 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
             >
               <meshStandardMaterial
                 color={fl.color ?? FLASHING_DARK_COLOR}
-                roughness={fl.roughness ?? 0.44}
-                metalness={fl.metalness ?? 0.34}
+                roughness={renderRealistic ? 0.34 : (fl.roughness ?? 0.44)}
+                metalness={renderRealistic ? 0.54 : (fl.metalness ?? 0.34)}
+                envMapIntensity={renderRealistic ? 1.15 : 1}
                 transparent={isTransparent}
                 opacity={effectiveOpacity}
                 depthWrite={!isTransparent}
@@ -986,8 +1036,12 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
               <meshStandardMaterial
                 color={inf.color}
                 map={inf.map}
+                roughnessMap={inf.roughnessMap}
+                bumpMap={inf.bumpMap}
+                bumpScale={inf.bumpScale}
                 roughness={inf.roughness}
                 metalness={inf.metalness}
+                envMapIntensity={inf.envMapIntensity}
                 transparent={isTransparent}
                 opacity={effectiveOpacity}
                 depthWrite={!isTransparent}
@@ -1076,8 +1130,12 @@ export const RoofAndCeilings3D = memo(function RoofAndCeilings3D({
           <meshStandardMaterial
             color={porticoBeamPbr.color}
             map={porticoBeamPbr.map}
+            roughnessMap={porticoBeamPbr.roughnessMap}
+            bumpMap={porticoBeamPbr.bumpMap}
+            bumpScale={porticoBeamPbr.bumpScale}
             roughness={porticoBeamPbr.roughness}
             metalness={porticoBeamPbr.metalness}
+            envMapIntensity={porticoBeamPbr.envMapIntensity}
             transparent={isTransparent}
             opacity={effectiveOpacity}
             depthWrite={!isTransparent}

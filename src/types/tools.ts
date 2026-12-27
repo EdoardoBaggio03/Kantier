@@ -23,6 +23,8 @@ export type ViewMode = '2d' | '3d' | 'split';
 
 export type RenderQuality3D = 'eco' | 'normal' | 'high';
 
+export type RenderStyle3D = 'simple' | 'realistic';
+
 export type RoofMode3D = 'auto' | 'on' | 'off';
 
 export type AppModuleTab = 'project' | 'bom' | 'compliance' | 'pricelist';

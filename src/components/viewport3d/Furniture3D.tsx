@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { TransformControls, type OrbitControls } from '@react-three/drei';
+import { getFabricPbrSpec } from '@/engine/pbrMaterials';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { CM_TO_M, toWorld3D } from '@/engine/wallExtrusion';
@@ -202,6 +203,7 @@ function ParametricFurnitureContent({
   const hM = Math.max(0.05, item.dimensions.h * CM_TO_M);
   const dM = Math.max(0.05, item.dimensions.d * CM_TO_M);
 
+  const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
   const isTransparent = opacity < 0.99;
   const color = selected ? '#93C5FD' : item.color;
   const edgeColor = clashing ? '#DC2626' : selected ? '#0284C7' : '#52544F';
@@ -212,10 +214,42 @@ function ParametricFurnitureContent({
   useEffect(() => () => outerBox.dispose(), [outerBox]);
   useEffect(() => () => outerEdges.dispose(), [outerEdges]);
 
+  const isTextilePreset =
+    preset.startsWith('bed_') ||
+    preset.startsWith('sofa_') ||
+    preset === 'armchair' ||
+    preset === 'pouf' ||
+    preset === 'rug';
+  const isCeramicPreset =
+    preset === 'toilet' ||
+    preset === 'bidet' ||
+    preset === 'bathtub' ||
+    preset === 'sink_bathroom';
+
+  const fabricPbr = useMemo(
+    () => (isTextilePreset && !selected ? getFabricPbrSpec(color, renderRealistic) : null),
+    [isTextilePreset, selected, color, renderRealistic],
+  );
+
   const matProps = {
-    color,
-    roughness: 0.86,
-    metalness: 0.02,
+    color: fabricPbr ? fabricPbr.color : color,
+    map: fabricPbr?.map ?? null,
+    roughnessMap: fabricPbr?.roughnessMap ?? null,
+    bumpMap: fabricPbr?.bumpMap ?? null,
+    bumpScale: fabricPbr?.bumpScale ?? 0,
+    roughness: fabricPbr
+      ? fabricPbr.roughness
+      : renderRealistic && isCeramicPreset
+        ? 0.16
+        : 0.86,
+    metalness: renderRealistic && isCeramicPreset ? 0.02 : 0.02,
+    envMapIntensity: fabricPbr
+      ? fabricPbr.envMapIntensity
+      : renderRealistic && isCeramicPreset
+        ? 1.25
+        : renderRealistic
+          ? 0.72
+          : 1,
     transparent: isTransparent,
     opacity,
     depthWrite: !isTransparent,
@@ -979,20 +1013,40 @@ function ParametricFurnitureContent({
         {/* Stainless / ceramic basin recess */}
         <mesh position={[0, hM + 0.005, 0.02]}>
           <boxGeometry args={[wM * 0.68, 0.012, dM * 0.66]} />
-          <meshStandardMaterial color="#CBD5E1" roughness={0.35} metalness={0.35} />
+          <meshStandardMaterial
+            color={preset === 'vanity_sink' ? '#F5F6F7' : '#CBD5E1'}
+            roughness={renderRealistic ? (preset === 'vanity_sink' ? 0.15 : 0.22) : 0.35}
+            metalness={renderRealistic ? (preset === 'vanity_sink' ? 0.02 : 0.72) : 0.35}
+            envMapIntensity={renderRealistic ? 1.3 : 1}
+          />
         </mesh>
         <mesh position={[0, hM + 0.012, 0.02]}>
           <boxGeometry args={[wM * 0.56, 0.006, dM * 0.52]} />
-          <meshStandardMaterial color="#64748B" roughness={0.45} metalness={0.3} />
+          <meshStandardMaterial
+            color="#64748B"
+            roughness={renderRealistic ? 0.25 : 0.45}
+            metalness={renderRealistic ? 0.75 : 0.3}
+            envMapIntensity={renderRealistic ? 1.25 : 1}
+          />
         </mesh>
         {/* Minimal L-faucet */}
         <mesh position={[0, hM + 0.12, -dM * 0.34]}>
           <cylinderGeometry args={[0.014, 0.016, 0.24, 12]} />
-          <meshStandardMaterial color="#94A3B8" roughness={0.25} metalness={0.7} />
+          <meshStandardMaterial
+            color="#B8C2CC"
+            roughness={renderRealistic ? 0.16 : 0.25}
+            metalness={renderRealistic ? 0.9 : 0.7}
+            envMapIntensity={renderRealistic ? 1.4 : 1}
+          />
         </mesh>
         <mesh position={[0, hM + 0.23, -dM * 0.24]} rotation={[Math.PI / 2, 0, 0]}>
           <cylinderGeometry args={[0.012, 0.012, 0.18, 12]} />
-          <meshStandardMaterial color="#94A3B8" roughness={0.25} metalness={0.7} />
+          <meshStandardMaterial
+            color="#B8C2CC"
+            roughness={renderRealistic ? 0.16 : 0.25}
+            metalness={renderRealistic ? 0.9 : 0.7}
+            envMapIntensity={renderRealistic ? 1.4 : 1}
+          />
         </mesh>
         {(selected || clashing) && (
           <lineSegments geometry={outerEdges} position={[0, hM / 2, 0]}>
@@ -1137,23 +1191,45 @@ function ParametricFurnitureContent({
       <group>
         <mesh position={[0, 0.025, 0]} receiveShadow>
           <boxGeometry args={[wM, 0.05, dM]} />
-          <meshStandardMaterial color="#F8FAFC" roughness={0.55} />
+          <meshStandardMaterial
+            color="#F8FAFC"
+            roughness={renderRealistic ? 0.2 : 0.55}
+            envMapIntensity={renderRealistic ? 1.15 : 1}
+          />
         </mesh>
         {/* Fixed walk-in glass pane along front-left (+Z), open walk-in entry on right */}
         <mesh position={[-wM / 2 + glassW / 2, hM / 2 + 0.025, dM / 2 - 0.015]}>
           <boxGeometry args={[glassW, hM - 0.05, 0.016]} />
-          <meshStandardMaterial
-            color={selected ? '#38BDF8' : '#7DD3FC'}
-            roughness={0.15}
-            transparent
-            opacity={0.32 * opacity}
-            depthWrite={false}
-          />
+          {renderRealistic ? (
+            <meshPhysicalMaterial
+              color={selected ? '#38BDF8' : '#D4E9F4'}
+              roughness={0.06}
+              metalness={0.05}
+              ior={1.5}
+              reflectivity={0.9}
+              envMapIntensity={1.4}
+              transparent
+              opacity={0.24 * opacity}
+              depthWrite={false}
+            />
+          ) : (
+            <meshStandardMaterial
+              color={selected ? '#38BDF8' : '#7DD3FC'}
+              roughness={0.15}
+              transparent
+              opacity={0.32 * opacity}
+              depthWrite={false}
+            />
+          )}
         </mesh>
         {/* Top dark stabilizing bar */}
         <mesh position={[-wM / 2 + glassW, hM - 0.04, 0]}>
           <boxGeometry args={[0.02, 0.02, dM]} />
-          <meshStandardMaterial color="#373A36" roughness={0.4} metalness={0.5} />
+          <meshStandardMaterial
+            color="#373A36"
+            roughness={renderRealistic ? 0.24 : 0.4}
+            metalness={renderRealistic ? 0.78 : 0.5}
+          />
         </mesh>
         {(selected || clashing) && (
           <lineSegments geometry={outerEdges} position={[0, hM / 2, 0]}>
@@ -1170,21 +1246,41 @@ function ParametricFurnitureContent({
       <group>
         <mesh position={[0, 0.03, 0]} receiveShadow>
           <boxGeometry args={[wM, 0.06, dM]} />
-          <meshStandardMaterial color="#F8FAFC" roughness={0.6} />
+          <meshStandardMaterial
+            color="#F8FAFC"
+            roughness={renderRealistic ? 0.2 : 0.6}
+            envMapIntensity={renderRealistic ? 1.15 : 1}
+          />
         </mesh>
         <mesh position={[0, hM / 2 + 0.03, 0]}>
           <boxGeometry args={[wM - 0.02, hM - 0.06, dM - 0.02]} />
-          <meshStandardMaterial
-            color={selected ? '#38BDF8' : '#BAE6FD'}
-            roughness={0.2}
-            transparent
-            opacity={0.22 * opacity}
-            depthWrite={false}
-          />
+          {renderRealistic ? (
+            <meshPhysicalMaterial
+              color={selected ? '#38BDF8' : '#D4E9F4'}
+              roughness={0.06}
+              metalness={0.05}
+              ior={1.5}
+              reflectivity={0.9}
+              envMapIntensity={1.4}
+              transparent
+              opacity={0.22 * opacity}
+              depthWrite={false}
+            />
+          ) : (
+            <meshStandardMaterial
+              color={selected ? '#38BDF8' : '#BAE6FD'}
+              roughness={0.2}
+              transparent
+              opacity={0.22 * opacity}
+              depthWrite={false}
+            />
+          )}
         </mesh>
-        <lineSegments geometry={outerEdges} position={[0, hM / 2, 0]}>
-          <lineBasicMaterial color={clashing ? '#DC2626' : selected ? '#0284C7' : '#64748B'} />
-        </lineSegments>
+        {(!renderRealistic || selected || clashing) && (
+          <lineSegments geometry={outerEdges} position={[0, hM / 2, 0]}>
+            <lineBasicMaterial color={clashing ? '#DC2626' : selected ? '#0284C7' : '#64748B'} />
+          </lineSegments>
+        )}
       </group>
     );
   }

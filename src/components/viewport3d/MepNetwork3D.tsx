@@ -97,8 +97,9 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
   xrayEnabled,
   showLabels,
   isTopSlopedFloor,
-  renderMode3D,
+  realisticLights,
   renderIndoorLights,
+  indoorLightBoost,
   onSelect,
 }: {
   node: MepNode;
@@ -107,8 +108,9 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
   xrayEnabled: boolean;
   showLabels: boolean;
   isTopSlopedFloor: boolean;
-  renderMode3D: boolean;
+  realisticLights: boolean;
   renderIndoorLights: boolean;
+  indoorLightBoost: number;
   onSelect: (id: string) => void;
 }) {
   const invalidate = useThree((s) => s.invalidate);
@@ -395,16 +397,16 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
       {/* Light Point: 4 architectural variants (ceiling / pendant / spot / wall) */}
       {node.subtype === 'light_point' && (() => {
         const style = lightStyle ?? 'ceiling';
-        const indoorLightOn = renderMode3D && renderIndoorLights;
+        const indoorLightOn = realisticLights && renderIndoorLights;
         const bulbEmissive = selected
           ? '#0284C7'
-          : renderMode3D
+          : realisticLights
             ? renderIndoorLights
               ? '#FFB86B'
               : '#3A3834'
             : '#F59E0B';
         const emissiveFor = (cadIntensity: number) =>
-          renderMode3D ? (renderIndoorLights ? 2.0 : 0.04) : cadIntensity;
+          realisticLights ? (renderIndoorLights ? 2.0 : 0.04) : cadIntensity;
 
         if (style === 'pendant') {
           const dropM = snapToSlopedRoof
@@ -458,9 +460,9 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
               {indoorLightOn && (
                 <pointLight
                   position={[0, -dropM - 0.04, 0]}
-                  color="#FFD2A1"
-                  intensity={3.4}
-                  distance={5.5}
+                  color="#FFD09B"
+                  intensity={3.4 * indoorLightBoost}
+                  distance={6.0}
                   decay={2}
                   castShadow={false}
                 />
@@ -496,9 +498,9 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
                 // Offset inward along normal to avoid inverse-square ceiling hot-spot burn
                 <pointLight
                   position={[0, -0.22, 0]}
-                  color="#FFD2A1"
-                  intensity={2.1}
-                  distance={4.5}
+                  color="#FFD09B"
+                  intensity={2.2 * indoorLightBoost}
+                  distance={4.8}
                   decay={2}
                   castShadow={false}
                 />
@@ -541,9 +543,9 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
               {indoorLightOn && (
                 <pointLight
                   position={[0, 0, 0.182]}
-                  color="#FFD2A1"
-                  intensity={2.2}
-                  distance={4.5}
+                  color="#FFD09B"
+                  intensity={2.3 * indoorLightBoost}
+                  distance={4.8}
                   decay={2}
                   castShadow={false}
                 />
@@ -588,9 +590,9 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
             {indoorLightOn && (
               <pointLight
                 position={[0, -0.24, 0]}
-                color="#FFD2A1"
-                intensity={3.0}
-                distance={5.2}
+                color="#FFD09B"
+                intensity={3.1 * indoorLightBoost}
+                distance={5.6}
                 decay={2}
                 castShadow={false}
               />
@@ -1161,7 +1163,16 @@ export const MepNetwork3D = memo(function MepNetwork3D({ floor }: { floor: Floor
   const highlightWallChases = useUiStore((s) => s.highlightWallChases);
   const showRadiant3D = useUiStore((s) => s.showRadiant3D);
   const renderMode3D = useUiStore((s) => s.renderMode3D);
+  const renderQuality = useUiStore((s) => s.renderQuality);
   const renderIndoorLights = useUiStore((s) => s.renderIndoorLights);
+  const renderSunTimeHours = useUiStore((s) => s.renderSunTimeHours);
+  const realisticLights = renderMode3D || renderQuality === 'realistic';
+  const indoorLightBoost = useMemo(() => {
+    // Gentle warm fill in bright daylight, full architectural glow at golden hour / night
+    const dusk = Math.max(0, Math.min(1, (renderSunTimeHours - 17.0) / 2.6));
+    const dawn = Math.max(0, Math.min(1, (7.6 - renderSunTimeHours) / 1.6));
+    return 0.6 + 0.7 * Math.max(dusk, dawn * 0.75);
+  }, [renderSunTimeHours]);
 
   const isTopSlopedFloor = useMemo(() => {
     if (floors.length <= 1 && floor.elevationCm <= 0 && floor.id !== 'floor_p1') return false;
@@ -1415,7 +1426,7 @@ export const MepNetwork3D = memo(function MepNetwork3D({ floor }: { floor: Floor
       {floor.mepNodes.map((node) => {
         const layerState = layers[node.layer];
         const isLightPoint = node.subtype === 'light_point';
-        if (!layerState.visible && !(renderMode3D && isLightPoint)) return null;
+        if (!layerState.visible && !(realisticLights && isLightPoint)) return null;
 
         return (
           <MepNodeMesh3D
@@ -1426,8 +1437,9 @@ export const MepNetwork3D = memo(function MepNetwork3D({ floor }: { floor: Floor
             xrayEnabled={xrayEnabled}
             showLabels={showMepLabels3D}
             isTopSlopedFloor={isTopSlopedFloor}
-            renderMode3D={renderMode3D}
+            realisticLights={realisticLights}
             renderIndoorLights={renderIndoorLights}
+            indoorLightBoost={indoorLightBoost}
             onSelect={(id) => selectOnThisFloor('mep_node', id)}
           />
         );
