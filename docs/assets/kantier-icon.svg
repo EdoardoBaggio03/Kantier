@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Architectural graphite drafting plate -->
+  <rect x="24" y="24" width="976" height="976" rx="204" fill="#1E1F1D" />
+  <rect x="48" y="48" width="928" height="928" rx="182" fill="none" stroke="#373A36" stroke-width="12" />
+
+  <!-- Subtle architectural registration corner ticks -->
+  <path d="M128 168 V128 H168 M856 128 H896 V168 M128 856 V896 H168 M856 896 H896 V856"
+        fill="none" stroke="#373A36" stroke-width="12" stroke-linecap="square" />
+
+  <!-- Monolithic architectural K: load-bearing vertical wall -->
+  <rect x="236" y="204" width="148" height="616" fill="#F4F3EF" />
+
+  <!-- Upper 45-degree cantilevered wing (184px horizontal cut, pure 45-deg geometry) -->
+  <polygon points="384,448 628,204 812,204 384,632" fill="#F4F3EF" />
+
+  <!-- Lower 45-degree structural buttress separated by a uniform 37px architectural miter reveal -->
+  <polygon points="530,538 812,820 628,820 438,630" fill="#F4F3EF" />
+
+  <!-- Tactile CAD terracotta datum square right-aligned to the K bounding axis -->
+  <rect x="704" y="458" width="108" height="108" fill="#EA580C" />
+</svg>

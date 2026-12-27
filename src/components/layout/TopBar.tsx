@@ -317,9 +317,18 @@ export function TopBar() {
       {/* Left: Brand + Project Name + File Actions */}
       <div className="flex items-center gap-1.5 min-w-0">
         <div className="flex items-center gap-1.5 pr-1.5 border-r border-canvas-border shrink-0">
-          <span className="inline-flex h-5 w-5 items-center justify-center bg-ink-primary text-[11px] font-mono font-bold text-white tracking-tighter">
-            K
-          </span>
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 1024 1024"
+            aria-hidden="true"
+            className="h-[22px] w-[22px] shrink-0"
+          >
+            <rect x="24" y="24" width="976" height="976" rx="204" fill="#1E1F1D" />
+            <rect x="236" y="204" width="148" height="616" fill="#F4F3EF" />
+            <polygon points="384,448 628,204 812,204 384,632" fill="#F4F3EF" />
+            <polygon points="530,538 812,820 628,820 438,630" fill="#F4F3EF" />
+            <rect x="704" y="458" width="108" height="108" fill="#EA580C" />
+          </svg>
           <span className="font-mono text-xs font-bold tracking-[0.16em] text-ink-primary">
             KANTIER
           </span>

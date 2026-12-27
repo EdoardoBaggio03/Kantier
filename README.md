@@ -1,6 +1,12 @@
-# KANTIER
+<p align="center">
+  <img src="docs/assets/kantier-icon.svg" alt="KANTIER Logo" width="88" height="88" />
+</p>
 
-Applicazione desktop open source **CAD/BIM 2D & 3D** per la progettazione di planimetrie multi-piano, studio degli arredi, modellazione impianti (MEP) e computo metrico preliminare.
+<h1 align="center">KANTIER</h1>
+
+<p align="center">
+  Applicazione desktop open source <strong>CAD/BIM 2D &amp; 3D</strong> per la progettazione di planimetrie multi-piano, studio degli arredi, modellazione impianti (MEP) e computo metrico preliminare.
+</p>
 
 Funziona **100% offline** sia nel browser in locale sia come applicazione desktop nativa Windows con **Tauri v2** (con supporto agli aggiornamenti automatici firmati via GitHub Releases).
 

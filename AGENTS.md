@@ -39,3 +39,6 @@
 ## Session Hygiene
 - After each completed micro-feature, update `STATE.md` briefly (current goal, last step, active files, next task).
 - When a session gets long or switches domain (e.g. 2D Konva → 3D R3F → Tauri), remind the user to start a fresh chat using `STATE.md`.
+
+## Release Automation
+- Whenever the user asks to release a version (e.g. *"rilascia la vX.Y.Z"* / *"rilascia una patch/minor"*), strictly follow `.agents/workflows/release.md` (mandatory privacy audit, version bump across JS/Tauri/Cargo, `tsc --noEmit` + `npm run build` + `cargo check`, commit/push on `main`, tag `vX.Y.Z`, and GitHub Actions check; never run `npm run tauri build` locally and never alter `identifier: "it.kantier.app"`).

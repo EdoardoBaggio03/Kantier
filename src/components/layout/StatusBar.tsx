@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import {
   Magnet,
   Grid,
@@ -6,10 +6,13 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { evaluateCompliance, summarizeCompliance } from '@/engine/compliance';
+import { isTauriRuntime } from '@/services/fileIO';
+import { useUpdaterStore } from '@/services/updater';
 import type { SnapKind } from '@/types/tools';
 
 const SNAP_KIND_LABELS: Record<SnapKind, string> = {
@@ -48,6 +51,44 @@ const CursorCoordsReadout = memo(function CursorCoordsReadout({
 const SnapKindText = memo(function SnapKindText({ enabled }: { enabled: boolean }) {
   const activeSnapKind = useUiStore((s) => s.activeSnapKind);
   return <span>SNAP: {enabled ? SNAP_KIND_LABELS[activeSnapKind] : 'OFF'}</span>;
+});
+
+/** Desktop-only version badge & manual updater trigger (hidden in browser builds). */
+const UpdateCheckButton = memo(function UpdateCheckButton() {
+  const isDesktop = isTauriRuntime();
+  const appVersion = useUpdaterStore((s) => s.appVersion);
+  const checking = useUpdaterStore((s) => s.checking);
+  const phase = useUpdaterStore((s) => s.phase);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    void useUpdaterStore.getState().loadAppVersion();
+  }, [isDesktop]);
+
+  if (!isDesktop) return null;
+
+  const busy = checking || phase === 'downloading' || phase === 'installing';
+  const versionLabel = appVersion.startsWith('v') ? appVersion : `v${appVersion}`;
+
+  return (
+    <>
+      <span className="text-canvas-borderStrong mx-1">|</span>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void useUpdaterStore.getState().checkForUpdates({ manual: true })}
+        title="Controlla aggiornamenti"
+        className={`flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors ${
+          busy
+            ? 'border-canvas-border bg-canvas-surface text-ink-muted cursor-wait'
+            : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:border-canvas-borderStrong hover:text-ink-primary'
+        }`}
+      >
+        <RefreshCw className={`h-2.5 w-2.5 ${checking ? 'animate-spin text-layer-electrical' : ''}`} />
+        <span className="tabular-nums">{checking ? 'Controllo…' : versionLabel}</span>
+      </button>
+    </>
+  );
 });
 
 export function StatusBar() {
@@ -208,6 +249,8 @@ export function StatusBar() {
               )}
           </div>
         </div>
+
+        <UpdateCheckButton />
       </div>
     </footer>
   );

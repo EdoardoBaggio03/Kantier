@@ -1,109 +1,29 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { Download, RefreshCw, X } from 'lucide-react';
-import type { Update } from '@tauri-apps/plugin-updater';
 import { isTauriRuntime } from '@/services/fileIO';
-
-type UpdatePhase = 'available' | 'downloading' | 'installing' | 'error';
+import { useUpdaterStore } from '@/services/updater';
 
 export function UpdateBanner() {
-  const [update, setUpdate] = useState<Update | null>(null);
-  const [dismissed, setDismissed] = useState(false);
-  const [phase, setPhase] = useState<UpdatePhase>('available');
-  const [progressPercent, setProgressPercent] = useState<number | null>(null);
-  const [downloadedBytes, setDownloadedBytes] = useState(0);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const update = useUpdaterStore((s) => s.update);
+  const bannerVisible = useUpdaterStore((s) => s.bannerVisible);
+  const phase = useUpdaterStore((s) => s.phase);
+  const progressPercent = useUpdaterStore((s) => s.progressPercent);
+  const downloadedBytes = useUpdaterStore((s) => s.downloadedBytes);
+  const errorMessage = useUpdaterStore((s) => s.errorMessage);
+  const dismissBanner = useUpdaterStore((s) => s.dismissBanner);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
 
-  const updateRef = useRef<Update | null>(null);
-  const installingRef = useRef(false);
-
+  // Silent startup check (only inside Tauri runtime; silent when offline or up-to-date)
   useEffect(() => {
     if (!isTauriRuntime()) return;
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const { check } = await import('@tauri-apps/plugin-updater');
-        const found = await check();
-        if (cancelled) {
-          if (found) void found.close().catch(() => {});
-          return;
-        }
-        if (found?.available) {
-          updateRef.current = found;
-          setUpdate(found);
-        }
-      } catch {
-        // Silent when offline, endpoint unreachable, or updater unconfigured
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (updateRef.current && !installingRef.current) {
-        void updateRef.current.close().catch(() => {});
-        updateRef.current = null;
-      }
-    };
+    void useUpdaterStore.getState().checkForUpdates({ manual: false });
   }, []);
 
-  if (!update || dismissed) return null;
+  if (!update || !bannerVisible) return null;
 
   const versionLabel = update.version.startsWith('v')
     ? update.version
     : `v${update.version}`;
-
-  const handleDismiss = () => {
-    setDismissed(true);
-    if (updateRef.current && !installingRef.current) {
-      void updateRef.current.close().catch(() => {});
-      updateRef.current = null;
-    }
-  };
-
-  const handleInstall = async () => {
-    if (installingRef.current) return;
-    installingRef.current = true;
-    setPhase('downloading');
-    setErrorMessage(null);
-    setProgressPercent(0);
-    setDownloadedBytes(0);
-
-    let totalBytes = 0;
-    let receivedBytes = 0;
-
-    try {
-      await update.downloadAndInstall((event) => {
-        if (event.event === 'Started') {
-          totalBytes = event.data.contentLength ?? 0;
-          receivedBytes = 0;
-          setDownloadedBytes(0);
-          setProgressPercent(totalBytes > 0 ? 0 : null);
-        } else if (event.event === 'Progress') {
-          receivedBytes += event.data.chunkLength;
-          setDownloadedBytes(receivedBytes);
-          if (totalBytes > 0) {
-            const pct = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
-            setProgressPercent(pct);
-          }
-        } else if (event.event === 'Finished') {
-          setProgressPercent(100);
-          setPhase('installing');
-        }
-      });
-
-      setPhase('installing');
-      const { relaunch } = await import('@tauri-apps/plugin-process');
-      await relaunch();
-    } catch (err) {
-      installingRef.current = false;
-      setPhase('error');
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Errore durante il download o l’installazione dell’aggiornamento.',
-      );
-    }
-  };
 
   const downloadedMb = (downloadedBytes / (1024 * 1024)).toFixed(1);
   const busy = phase === 'downloading' || phase === 'installing';
@@ -124,7 +44,7 @@ export function UpdateBanner() {
         {!busy && (
           <button
             type="button"
-            onClick={handleDismiss}
+            onClick={dismissBanner}
             aria-label="Chiudi notifica aggiornamento"
             className="rounded p-0.5 text-ink-muted transition-colors hover:bg-canvas-border/50 hover:text-ink-primary"
           >
@@ -174,14 +94,14 @@ export function UpdateBanner() {
           <div className="flex items-center justify-end gap-2 pt-0.5">
             <button
               type="button"
-              onClick={handleDismiss}
+              onClick={dismissBanner}
               className="rounded border border-canvas-border bg-canvas-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:bg-canvas-panel hover:text-ink-primary"
             >
               Più tardi
             </button>
             <button
               type="button"
-              onClick={handleInstall}
+              onClick={() => void installUpdate()}
               className="inline-flex items-center gap-1.5 rounded bg-ink-primary px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-ink-secondary"
             >
               <Download className="h-3 w-3" />
