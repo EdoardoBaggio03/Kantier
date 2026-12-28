@@ -54,6 +54,7 @@ import {
   snapMepNodeToWall,
 } from '@/engine/mepRouting';
 import { classifySegmentZone } from '@/engine/autoRouting';
+import { isEditingText } from '@/services/editorActions';
 import type {
   MepLayerId,
   MepMaterialType,
@@ -63,7 +64,7 @@ import type {
   Point3D,
   Wall,
 } from '@/types/project';
-import type { SnapKind } from '@/types/tools';
+import type { SelectionTarget, SnapKind } from '@/types/tools';
 
 interface CameraState {
   x: number;
@@ -167,6 +168,7 @@ const MepNodeSymbol2D = memo(function MepNodeSymbol2D({
   draggable,
   onSelect,
   onDragEnd,
+  onContextMenu,
 }: {
   node: Pick<MepNode, 'id' | 'layer' | 'subtype' | 'position' | 'normal' | 'label' | 'lightStyle'>;
   selected: boolean;
@@ -175,6 +177,7 @@ const MepNodeSymbol2D = memo(function MepNodeSymbol2D({
   draggable?: boolean;
   onSelect?: () => void;
   onDragEnd?: (pos: Point2D) => void;
+  onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void;
 }) {
   const color = selected ? '#0EA5E9' : getMepNodeColor(node);
   const sw = Math.max(1.4 / scale, 1.3);
@@ -193,6 +196,7 @@ const MepNodeSymbol2D = memo(function MepNodeSymbol2D({
         e.cancelBubble = true;
         onSelect();
       }}
+      onContextMenu={onContextMenu}
       onDragEnd={(e) => {
         if (!onDragEnd) return;
         onDragEnd({ x: e.target.x(), y: e.target.y() });
@@ -716,15 +720,19 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   wall,
   selected,
   scale,
+  draggable = true,
   onSelect,
   onDragOffset,
+  onContextMenu,
 }: {
   opening: Opening;
   wall: Wall;
   selected: boolean;
   scale: number;
+  draggable?: boolean;
   onSelect: () => void;
   onDragOffset: (nextOffset: number) => void;
+  onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void;
 }) {
   const len = wallLength(wall);
   if (len < 1) return null;
@@ -761,12 +769,13 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
       x={cx}
       y={cy}
       rotation={angleDeg}
-      draggable
+      draggable={draggable}
       dragBoundFunc={(pos) => pos}
       onClick={(e) => {
         e.cancelBubble = true;
         onSelect();
       }}
+      onContextMenu={onContextMenu}
       onDragMove={(e) => {
         const node = e.target;
         const proj = projectPointOntoSegment(
@@ -938,24 +947,53 @@ export function Canvas2D() {
   const snap = useUiStore((s) => s.snap);
   const draft = useUiStore((s) => s.draft);
   const setCursorFeedback = useUiStore((s) => s.setCursorFeedback);
+  const setCursorInCanvas2D = useUiStore((s) => s.setCursorInCanvas2D);
   const setZoomPercent = useUiStore((s) => s.setZoomPercent);
   const resetViewCounter = useUiStore((s) => s.resetViewCounter);
   const setPendingCalibration = useUiStore((s) => s.setPendingCalibration);
+  const placementRotation = useUiStore((s) => s.placementRotation);
+  const setDraggingFurniture2D = useUiStore((s) => s.setDraggingFurniture2D);
+  const openContextMenu = useUiStore((s) => s.openContextMenu);
   const notify = useUiStore((s) => s.notify);
 
   const [size, setSize] = useState({ width: 900, height: 600 });
   const [camera, setCamera] = useState<CameraState>({ x: 180, y: 120, scale: 0.85 });
 
-  // Panning state (middle mouse button OR Space + left mouse button)
+  // Panning state (middle mouse, Space+Left in any tool, or Left-drag on empty canvas/room in Select mode)
   const [spacePressed, setSpacePressed] = useState(false);
   const panRef = useRef<{
     active: boolean;
+    pendingLeftPan: boolean;
+    pendingRoomId: string | null;
+    didDrag: boolean;
     startClientX: number;
     startClientY: number;
     originCamX: number;
     originCamY: number;
-  }>({ active: false, startClientX: 0, startClientY: 0, originCamX: 0, originCamY: 0 });
+  }>({
+    active: false,
+    pendingLeftPan: false,
+    pendingRoomId: null,
+    didDrag: false,
+    startClientX: 0,
+    startClientY: 0,
+    originCamX: 0,
+    originCamY: 0,
+  });
+  const suppressNextClickRef = useRef(false);
   const [isPanning, setIsPanning] = useState(false);
+
+  // Live rotation during existing furniture drag (commits position + rotation in 1 Undo step on dragEnd)
+  const draggingFurnitureRef = useRef<{
+    id: string;
+    currentRotZ: number;
+    node: Konva.Group | null;
+  } | null>(null);
+  const [dragRotLabel, setDragRotLabel] = useState<{
+    rotZ: number;
+    x: number;
+    y: number;
+  } | null>(null);
 
   // Interactive drafting state
   const [wallAnchor, setWallAnchor] = useState<Point2D | null>(null);
@@ -1023,17 +1061,20 @@ export function Canvas2D() {
 
   // Auto-fit once on initial mount when geometry exists, and whenever resetViewCounter increments
   const initialFitDoneRef = useRef(false);
+  const lastResetViewCounterRef = useRef(resetViewCounter);
   useEffect(() => {
     const hasGeometry =
       activeFloor.walls.length > 0 ||
       activeFloor.rooms.length > 0 ||
       activeFloor.floorplan.naturalWidth > 0;
+    const explicitReset = resetViewCounter !== lastResetViewCounterRef.current;
 
-    if (resetViewCounter === 0 && (initialFitDoneRef.current || !hasGeometry)) {
+    if (!explicitReset && (initialFitDoneRef.current || !hasGeometry)) {
       return;
     }
     if (size.width <= 100 || size.height <= 100) return;
     initialFitDoneRef.current = true;
+    lastResetViewCounterRef.current = resetViewCounter;
 
     const allPts: Point2D[] = [];
     for (const w of activeFloor.walls) {
@@ -1096,17 +1137,12 @@ export function Canvas2D() {
     setMepNodePreview(null);
   }, [activeTool, draft.mepRouteMode]);
 
-  // Keyboard handling for Space pan, Escape cancel, Enter confirm, and direct wall length entry
+  // Keyboard handling for Space pan, drag R-rotation, Escape cancel, Enter confirm, and direct wall length entry
   useEffect(() => {
-    const isEditingInput = (target: EventTarget | null) => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tag = target.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
-    };
-
     const onKeyDown = (e: KeyboardEvent) => {
-      if (useUiStore.getState().walkMode3D) return;
-      if (isEditingInput(e.target)) return;
+      const ui = useUiStore.getState();
+      if (ui.walkMode3D) return;
+      if (isEditingText(e)) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1114,7 +1150,29 @@ export function Canvas2D() {
         return;
       }
 
+      // Live rotation while actively dragging an existing furniture item in 2D
+      if (
+        draggingFurnitureRef.current &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        e.key.toLowerCase() === 'r'
+      ) {
+        e.preventDefault();
+        const delta = e.altKey ? (e.shiftKey ? -15 : 15) : e.shiftKey ? -90 : 90;
+        const cur = draggingFurnitureRef.current;
+        const nextRot = ((Math.round(cur.currentRotZ + delta) % 360) + 360) % 360;
+        cur.currentRotZ = nextRot;
+        if (cur.node) {
+          cur.node.rotation(nextRot);
+          cur.node.getLayer()?.batchDraw();
+          setDragRotLabel({ rotZ: nextRot, x: cur.node.x(), y: cur.node.y() });
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
+        // Let App.tsx close ContextMenu / ShortcutsModal first without clearing tool/selection
+        if (ui.contextMenu || ui.shortcutsModalOpen) return;
         setWallAnchor(null);
         setTypedLength('');
         setRoomPoints([]);
@@ -1204,16 +1262,29 @@ export function Canvas2D() {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         setSpacePressed(false);
-        panRef.current.active = false;
-        setIsPanning(false);
+        if (panRef.current.active && !panRef.current.pendingLeftPan) {
+          panRef.current.active = false;
+          setIsPanning(false);
+        }
       }
+    };
+
+    const onWindowBlur = () => {
+      setSpacePressed(false);
+      panRef.current.active = false;
+      panRef.current.pendingLeftPan = false;
+      panRef.current.pendingRoomId = null;
+      panRef.current.didDrag = false;
+      setIsPanning(false);
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [
     activeTool,
@@ -1266,26 +1337,129 @@ export function Canvas2D() {
     });
   };
 
-  const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
-    const evt = e.evt;
+  const hasActiveDraftingChain = () =>
+    wallAnchor !== null ||
+    roomPoints.length > 0 ||
+    calibrateStart !== null ||
+    measureSegment !== null ||
+    routeStartNodeId !== null ||
+    routePolylinePts.length > 0;
 
-    // Right click cancels current chain / drawing
-    if (evt.button === 2) {
-      setWallAnchor(null);
-      setTypedLength('');
-      setRoomPoints([]);
-      setCalibrateStart(null);
-      setMeasureSegment(null);
-      setRouteStartNodeId(null);
-      setRoutePolylinePts([]);
+  const cancelDraftingChain = () => {
+    setWallAnchor(null);
+    setTypedLength('');
+    setRoomPoints([]);
+    setCalibrateStart(null);
+    setMeasureSegment(null);
+    setRouteStartNodeId(null);
+    setRoutePolylinePts([]);
+  };
+
+  const openCanvasContextMenu = (
+    e: Konva.KonvaEventObject<PointerEvent>,
+    target: SelectionTarget | null,
+  ) => {
+    e.evt.preventDefault();
+    if (hasActiveDraftingChain()) {
+      cancelDraftingChain();
       return;
     }
 
-    // Middle mouse button OR Space + left click activates CAD pan
+    const stage = stageRef.current;
+    const pointer = stage?.getPointerPosition();
+    const worldPoint2D = pointer ? screenToWorld(pointer.x, pointer.y) : null;
+
+    if (target) {
+      const curSel = useUiStore.getState().selection;
+      if (!curSel || curSel.kind !== target.kind || curSel.id !== target.id) {
+        setSelection(target);
+      }
+    }
+
+    openContextMenu({
+      x: e.evt.clientX,
+      y: e.evt.clientY,
+      target,
+      worldPoint2D,
+      source: '2d',
+    });
+  };
+
+  // Ensure mouseup outside the canvas cleanly terminates pan & updates selection if click <= 4px
+  useEffect(() => {
+    const onWindowMouseMove = (evt: MouseEvent) => {
+      const pan = panRef.current;
+      if (!pan.active && !pan.pendingLeftPan) return;
+      const dx = evt.clientX - pan.startClientX;
+      const dy = evt.clientY - pan.startClientY;
+      if (pan.pendingLeftPan && !pan.active) {
+        if (Math.hypot(dx, dy) <= 4) return;
+        pan.active = true;
+        pan.didDrag = true;
+        suppressNextClickRef.current = true;
+        setIsPanning(true);
+      }
+      if (pan.active) {
+        setCamera((prev) => ({
+          ...prev,
+          x: pan.originCamX + dx,
+          y: pan.originCamY + dy,
+        }));
+      }
+    };
+
+    const onWindowMouseUp = () => {
+      const pan = panRef.current;
+      if (!pan.active && !pan.pendingLeftPan) return;
+      const wasPendingLeft = pan.pendingLeftPan;
+      const didDrag = pan.didDrag;
+      const pendingRoomId = pan.pendingRoomId;
+
+      pan.active = false;
+      pan.pendingLeftPan = false;
+      pan.pendingRoomId = null;
+      pan.didDrag = false;
+      setIsPanning(false);
+
+      if (didDrag) {
+        suppressNextClickRef.current = true;
+        window.requestAnimationFrame(() => {
+          suppressNextClickRef.current = false;
+        });
+      } else if (wasPendingLeft) {
+        if (pendingRoomId) {
+          setSelection({ kind: 'room', id: pendingRoomId });
+        } else {
+          setSelection(null);
+        }
+      }
+    };
+
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+    };
+  }, [setSelection]);
+
+  const handleMouseDown = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const evt = e.evt;
+
+    // Right click is handled by onContextMenu (cancels active chain or opens ContextMenu)
+    if (evt.button === 2) {
+      return;
+    }
+
+    // Middle mouse button OR Space + left click activates immediate CAD pan in any tool
     if (evt.button === 1 || (spacePressed && evt.button === 0)) {
       evt.preventDefault();
+      suppressNextClickRef.current = true;
       panRef.current = {
         active: true,
+        pendingLeftPan: false,
+        pendingRoomId: null,
+        didDrag: true,
         startClientX: evt.clientX,
         startClientY: evt.clientY,
         originCamX: camera.x,
@@ -1302,10 +1476,21 @@ export function Canvas2D() {
     if (!pointer) return;
     const rawWorld = screenToWorld(pointer.x, pointer.y);
 
-    // Select tool clicking empty canvas clears selection
+    // In Select tool, left-drag on empty canvas OR room interior starts smooth pan (>4px); <=4px performs click selection
     if (activeTool === 'select') {
-      if (e.target === stage) {
-        setSelection(null);
+      const isEmptyStage = e.target === stage;
+      const isRoomHit = e.target.name() === 'room-hit-area';
+      if (isEmptyStage || isRoomHit) {
+        panRef.current = {
+          active: false,
+          pendingLeftPan: true,
+          pendingRoomId: isRoomHit ? ((e.target.getAttr('dataRoomId') as string | undefined) ?? null) : null,
+          didDrag: false,
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+          originCamX: camera.x,
+          originCamY: camera.y,
+        };
       }
       return;
     }
@@ -1552,11 +1737,11 @@ export function Canvas2D() {
         mode: 'box',
         dimensions: { w, d, h },
         position: { x: snapped.point.x, y: snapped.point.y, z },
-        rotation: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: placementRotation },
         color: preset.color,
       });
       setSelection({ kind: 'furniture', id });
-      notify(`${preset.name} (${w}×${d}×${h} cm) posizionato (R ruota 90°, Ctrl+D duplica).`);
+      notify(`${preset.name} (${w}×${d}×${h} cm · ${placementRotation}°) posizionato.`);
       return;
     }
 
@@ -1592,16 +1777,9 @@ export function Canvas2D() {
     };
   }, []);
 
-  const handleMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
-    const evt = e.evt;
+  const handleMouseMove = (_e: Konva.KonvaEventObject<MouseEvent>) => {
+    // Active / pending pan camera updates are handled smoothly on window mousemove
     if (panRef.current.active) {
-      const dx = evt.clientX - panRef.current.startClientX;
-      const dy = evt.clientY - panRef.current.startClientY;
-      setCamera((prev) => ({
-        ...prev,
-        x: panRef.current.originCamX + dx,
-        y: panRef.current.originCamY + dy,
-      }));
       return;
     }
 
@@ -1718,10 +1896,7 @@ export function Canvas2D() {
   };
 
   const handleMouseUp = () => {
-    if (panRef.current.active) {
-      panRef.current.active = false;
-      setIsPanning(false);
-    }
+    // Finalized cleanly on window mouseup (handles drags ending outside Stage)
   };
 
   // Floorplan display dimensions in world cm
@@ -1753,11 +1928,9 @@ export function Canvas2D() {
 
   const cursorClass = isPanning
     ? 'cursor-grabbing'
-    : spacePressed
+    : spacePressed || activeTool === 'select'
       ? 'cursor-grab'
-      : activeTool === 'select'
-        ? 'cursor-default'
-        : 'cursor-crosshair';
+      : 'cursor-crosshair';
 
   const activeWallPreviewEnd = useMemo(() => {
     if (activeTool !== 'wall' || !wallAnchor || !hoverPoint) return null;
@@ -1785,6 +1958,8 @@ export function Canvas2D() {
       ref={containerRef}
       className={`relative h-full w-full overflow-hidden bg-canvas-bg ${cursorClass}`}
       onContextMenu={(e) => e.preventDefault()}
+      onMouseEnter={() => setCursorInCanvas2D(true)}
+      onMouseLeave={() => setCursorInCanvas2D(false)}
       onMouseDown={(e) => {
         // Prevent browser middle-click autoscroll icon
         if (e.button === 1) e.preventDefault();
@@ -1867,7 +2042,8 @@ export function Canvas2D() {
           <span>
             Arredo: {getFurniturePreset(draft.furniturePresetKey).name} (
             {draft.furnitureWidthCm}×{draft.furnitureDepthCm}×{draft.furnitureHeightCm} cm
-            {draft.furnitureZCm > 0 ? ` · Z=${draft.furnitureZCm}` : ''}) · Clicca per posare
+            {draft.furnitureZCm > 0 ? ` · Z=${draft.furnitureZCm}` : ''}) ·{' '}
+            <strong className="text-sky-700">{placementRotation}°</strong> · R ruota · Esc annulla
           </span>
         </div>
       )}
@@ -1930,6 +2106,11 @@ export function Canvas2D() {
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
+        onContextMenu={(e) => {
+          if (e.target === stageRef.current) {
+            openCanvasContextMenu(e, null);
+          }
+        }}
         onDblClick={() => {
           if (
             activeTool === 'mep_route' &&
@@ -1968,7 +2149,7 @@ export function Canvas2D() {
           floorplan={activeFloor.floorplan}
           worldWidth={floorplanWorldWidth}
           worldHeight={floorplanWorldHeight}
-          interactive={activeTool === 'select' && !activeFloor.floorplan.locked}
+          interactive={activeTool === 'select' && !spacePressed && !activeFloor.floorplan.locked}
           onSelect={handleSelectFloorplan}
           onDragEnd={handleFloorplanDragEnd}
         />
@@ -2004,6 +2185,8 @@ export function Canvas2D() {
             return (
               <Group key={room.id}>
                 <Line
+                  name="room-hit-area"
+                  dataRoomId={room.id}
                   points={flatPoints}
                   closed
                   fill={
@@ -2023,9 +2206,20 @@ export function Canvas2D() {
                   perfectDrawEnabled={false}
                   shadowForStrokeEnabled={false}
                   onClick={(e) => {
-                    if (activeTool !== 'select') return;
+                    if (
+                      activeTool !== 'select' ||
+                      spacePressed ||
+                      panRef.current.didDrag ||
+                      suppressNextClickRef.current
+                    ) {
+                      return;
+                    }
                     e.cancelBubble = true;
                     setSelection({ kind: 'room', id: room.id });
+                  }}
+                  onContextMenu={(e) => {
+                    e.cancelBubble = true;
+                    openCanvasContextMenu(e, { kind: 'room', id: room.id });
                   }}
                 />
                 {annotationsLayer.visible && (
@@ -2283,9 +2477,13 @@ export function Canvas2D() {
                   perfectDrawEnabled={false}
                   shadowForStrokeEnabled={false}
                   onClick={(e) => {
-                    if (activeTool !== 'select') return;
+                    if (activeTool !== 'select' || spacePressed) return;
                     e.cancelBubble = true;
                     setSelection({ kind: 'wall', id: wall.id });
+                  }}
+                  onContextMenu={(e) => {
+                    e.cancelBubble = true;
+                    openCanvasContextMenu(e, { kind: 'wall', id: wall.id });
                   }}
                 />
 
@@ -2325,14 +2523,19 @@ export function Canvas2D() {
                 wall={hostWall}
                 selected={selection?.kind === 'opening' && selection.id === opening.id}
                 scale={camera.scale}
+                draggable={activeTool === 'select' && !spacePressed}
                 onSelect={() => {
-                  if (activeTool === 'select') {
+                  if (activeTool === 'select' && !spacePressed) {
                     setSelection({ kind: 'opening', id: opening.id });
                   }
                 }}
                 onDragOffset={(nextOffset) =>
                   updateOpening(opening.id, { offsetFromStart: nextOffset })
                 }
+                onContextMenu={(e) => {
+                  e.cancelBubble = true;
+                  openCanvasContextMenu(e, { kind: 'opening', id: opening.id });
+                }}
               />
             );
           })}
@@ -2354,7 +2557,7 @@ export function Canvas2D() {
                     fill="#FFFFFF"
                     stroke="#0284C7"
                     strokeWidth={2 / camera.scale}
-                    draggable
+                    draggable={!spacePressed}
                     onDragMove={(e) => {
                       const raw = { x: e.target.x(), y: e.target.y() };
                       const res = computeMagneticSnap(raw, otherWalls, snap, {
@@ -2404,11 +2607,29 @@ export function Canvas2D() {
                 x={item.position.x}
                 y={item.position.y}
                 rotation={item.rotation.z}
-                draggable={activeTool === 'select'}
+                draggable={activeTool === 'select' && !spacePressed}
                 onClick={(e) => {
-                  if (activeTool !== 'select') return;
+                  if (activeTool !== 'select' || spacePressed) return;
                   e.cancelBubble = true;
                   setSelection({ kind: 'furniture', id: item.id });
+                }}
+                onContextMenu={(e) => {
+                  e.cancelBubble = true;
+                  openCanvasContextMenu(e, { kind: 'furniture', id: item.id });
+                }}
+                onDragStart={(e) => {
+                  draggingFurnitureRef.current = {
+                    id: item.id,
+                    currentRotZ: item.rotation.z,
+                    node: e.target as Konva.Group,
+                  };
+                  setDraggingFurniture2D(true);
+                }}
+                onDragMove={(e) => {
+                  const cur = draggingFurnitureRef.current;
+                  if (cur && cur.id === item.id && cur.currentRotZ !== item.rotation.z) {
+                    setDragRotLabel({ rotZ: cur.currentRotZ, x: e.target.x(), y: e.target.y() });
+                  }
                 }}
                 onDragEnd={(e) => {
                   const raw = { x: e.target.x(), y: e.target.y() };
@@ -2417,11 +2638,22 @@ export function Canvas2D() {
                     ortho: false,
                   });
                   e.target.position(res.point);
+                  const finalRotZ =
+                    draggingFurnitureRef.current?.id === item.id
+                      ? draggingFurnitureRef.current.currentRotZ
+                      : item.rotation.z;
+                  draggingFurnitureRef.current = null;
+                  setDragRotLabel(null);
+                  setDraggingFurniture2D(false);
                   updateFurniture(item.id, {
                     position: {
                       ...item.position,
                       x: Math.round(res.point.x * 10) / 10,
                       y: Math.round(res.point.y * 10) / 10,
+                    },
+                    rotation: {
+                      ...item.rotation,
+                      z: finalRotZ,
                     },
                   });
                 }}
@@ -2704,9 +2936,14 @@ export function Canvas2D() {
             const baseLineW = Math.max(2.2 / camera.scale, (route.diameterMm / 10) * 0.72);
 
             const handleSelectRoute = (e: Konva.KonvaEventObject<MouseEvent>) => {
-              if (activeTool !== 'select') return;
+              if (activeTool !== 'select' || spacePressed) return;
               e.cancelBubble = true;
               setSelection({ kind: 'mep_route', id: route.id });
+            };
+
+            const handleContextRoute = (e: Konva.KonvaEventObject<PointerEvent>) => {
+              e.cancelBubble = true;
+              openCanvasContextMenu(e, { kind: 'mep_route', id: route.id });
             };
 
             const supportsChaseMode =
@@ -2727,6 +2964,7 @@ export function Canvas2D() {
                   perfectDrawEnabled={false}
                   shadowForStrokeEnabled={false}
                   onClick={handleSelectRoute}
+                  onContextMenu={handleContextRoute}
                 />
               );
             }
@@ -2761,7 +2999,12 @@ export function Canvas2D() {
                         : '#0284C7';
 
             return (
-              <Group key={route.id} opacity={layerState.opacity} onClick={handleSelectRoute}>
+              <Group
+                key={route.id}
+                opacity={layerState.opacity}
+                onClick={handleSelectRoute}
+                onContextMenu={handleContextRoute}
+              >
                 {route.points.slice(0, -1).map((p0, idx) => {
                   const p1 = route.points[idx + 1]!;
                   const zone = classifySegmentZone(p0, p1);
@@ -2828,11 +3071,15 @@ export function Canvas2D() {
                   selected={isSelected}
                   highlighted={isHighlighted}
                   scale={camera.scale}
-                  draggable={activeTool === 'select'}
+                  draggable={activeTool === 'select' && !spacePressed}
                   onSelect={() => {
-                    if (activeTool === 'select') {
+                    if (activeTool === 'select' && !spacePressed) {
                       setSelection({ kind: 'mep_node', id: node.id });
                     }
+                  }}
+                  onContextMenu={(e) => {
+                    e.cancelBubble = true;
+                    openCanvasContextMenu(e, { kind: 'mep_node', id: node.id });
                   }}
                   onDragEnd={(pos) => {
                     const wallSnap = snapMepNodeToWall(
@@ -3062,47 +3309,105 @@ export function Canvas2D() {
               preset.key === 'plant_pot' ||
               ((preset.key === 'coffee_table' || preset.key === 'rug') &&
                 Math.abs(w - d) < 2);
+            const badgeOffsetY = Math.max(hw, hd) + 14 / camera.scale;
+            const badgeText = `${placementRotation}° · R ruota`;
+            const badgeFont = 10 / camera.scale;
+            const badgeW = 92 / camera.scale;
+            const badgeH = 18 / camera.scale;
             return (
-              <Group x={hoverPoint.x} y={hoverPoint.y} opacity={0.65}>
-                {isRound ? (
-                  <Circle
-                    radius={Math.min(hw, hd)}
-                    fill={preset.color}
-                    stroke="#0284C7"
-                    strokeWidth={1.8 / camera.scale}
-                    dash={[5 / camera.scale, 3 / camera.scale]}
-                  />
-                ) : customPoly ? (
-                  <Line
-                    points={customPoly}
-                    closed
-                    fill={preset.color}
-                    stroke="#0284C7"
-                    strokeWidth={1.8 / camera.scale}
-                    dash={[5 / camera.scale, 3 / camera.scale]}
-                  />
-                ) : (
-                  <>
-                    <Rect
-                      x={-hw}
-                      y={-hd}
-                      width={w}
-                      height={d}
+              <Group>
+                <Group
+                  x={hoverPoint.x}
+                  y={hoverPoint.y}
+                  rotation={placementRotation}
+                  opacity={0.65}
+                >
+                  {isRound ? (
+                    <Circle
+                      radius={Math.min(hw, hd)}
                       fill={preset.color}
                       stroke="#0284C7"
                       strokeWidth={1.8 / camera.scale}
                       dash={[5 / camera.scale, 3 / camera.scale]}
                     />
+                  ) : customPoly ? (
                     <Line
-                      points={[-hw, hd, hw, hd]}
+                      points={customPoly}
+                      closed
+                      fill={preset.color}
                       stroke="#0284C7"
-                      strokeWidth={3 / camera.scale}
+                      strokeWidth={1.8 / camera.scale}
+                      dash={[5 / camera.scale, 3 / camera.scale]}
                     />
-                  </>
-                )}
+                  ) : (
+                    <>
+                      <Rect
+                        x={-hw}
+                        y={-hd}
+                        width={w}
+                        height={d}
+                        fill={preset.color}
+                        stroke="#0284C7"
+                        strokeWidth={1.8 / camera.scale}
+                        dash={[5 / camera.scale, 3 / camera.scale]}
+                      />
+                      <Line
+                        points={[-hw, hd, hw, hd]}
+                        stroke="#0284C7"
+                        strokeWidth={3 / camera.scale}
+                      />
+                    </>
+                  )}
+                </Group>
+                <Group x={hoverPoint.x} y={hoverPoint.y + badgeOffsetY}>
+                  <Rect
+                    x={-badgeW / 2}
+                    y={-badgeH / 2}
+                    width={badgeW}
+                    height={badgeH}
+                    cornerRadius={4 / camera.scale}
+                    fill="rgba(30, 31, 29, 0.84)"
+                  />
+                  <Text
+                    x={-badgeW / 2}
+                    y={-badgeFont * 0.55}
+                    width={badgeW}
+                    align="center"
+                    text={badgeText}
+                    fontSize={badgeFont}
+                    fontFamily="JetBrains Mono, Consolas, monospace"
+                    fontStyle="bold"
+                    fill="#FFFFFF"
+                  />
+                </Group>
               </Group>
             );
           })()}
+
+          {/* Live Angle Badge While Rotating a Dragged Furniture Item */}
+          {dragRotLabel && (
+            <Group x={dragRotLabel.x} y={dragRotLabel.y - 24 / camera.scale}>
+              <Rect
+                x={-34 / camera.scale}
+                y={-9 / camera.scale}
+                width={68 / camera.scale}
+                height={18 / camera.scale}
+                cornerRadius={4 / camera.scale}
+                fill="rgba(2, 132, 199, 0.92)"
+              />
+              <Text
+                x={-34 / camera.scale}
+                y={-5.5 / camera.scale}
+                width={68 / camera.scale}
+                align="center"
+                text={`${dragRotLabel.rotZ}°`}
+                fontSize={10.5 / camera.scale}
+                fontFamily="JetBrains Mono, Consolas, monospace"
+                fontStyle="bold"
+                fill="#FFFFFF"
+              />
+            </Group>
+          )}
 
           {/* Live MEP Node Ghost Preview */}
           {activeTool === 'mep_node' && mepNodePreview && (

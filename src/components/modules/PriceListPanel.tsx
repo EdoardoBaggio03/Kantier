@@ -3,6 +3,7 @@ import { ListOrdered, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { LAYER_META, LAYER_ORDER } from '@/data/defaults';
+import { NumericInput } from '@/components/ui/NumericInput';
 import type { LayerId, PriceUnit } from '@/types/project';
 
 export function PriceListPanel() {
@@ -196,39 +197,36 @@ export function PriceListPanel() {
 
             <label className="flex flex-col gap-1">
               <span className="text-[10px] font-mono uppercase text-ink-secondary">€/u Mat.</span>
-              <input
-                type="number"
+              <NumericInput
                 step={0.5}
                 min={0}
                 value={newMatCost}
-                onChange={(e) => setNewMatCost(Number(e.target.value))}
-                className="rounded-sm border border-canvas-border bg-canvas-surface px-2 py-1 font-mono text-xs text-ink-primary"
+                aria-label="Costo materiale unitario"
+                onChange={setNewMatCost}
               />
             </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[10px] font-mono uppercase text-ink-secondary">€/u Manod.</span>
-              <input
-                type="number"
+              <NumericInput
                 step={0.5}
                 min={0}
                 value={newLaborCost}
-                onChange={(e) => setNewLaborCost(Number(e.target.value))}
-                className="rounded-sm border border-canvas-border bg-canvas-surface px-2 py-1 font-mono text-xs text-ink-primary"
+                aria-label="Costo manodopera unitario"
+                onChange={setNewLaborCost}
               />
             </label>
 
             <div className="flex items-end gap-1.5">
               <label className="flex-1 flex flex-col gap-1">
                 <span className="text-[10px] font-mono uppercase text-ink-secondary">Sfrido %</span>
-                <input
-                  type="number"
+                <NumericInput
                   step={1}
                   min={0}
                   max={100}
                   value={newWaste}
-                  onChange={(e) => setNewWaste(Number(e.target.value))}
-                  className="w-full rounded-sm border border-canvas-border bg-canvas-surface px-2 py-1 font-mono text-xs text-ink-primary"
+                  aria-label="Sfrido percentuale"
+                  onChange={setNewWaste}
                 />
               </label>
               <button
@@ -342,51 +340,45 @@ export function PriceListPanel() {
                       {item.unit}
                     </td>
                     <td className="px-2 py-1.5 text-right">
-                      <input
-                        type="number"
+                      <NumericInput
                         min={0}
                         step={0.5}
                         value={item.unitCostMaterial}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (!Number.isNaN(v)) {
-                            updatePriceListItem(item.id, { unitCostMaterial: Math.max(0, v) });
-                          }
-                        }}
-                        className="w-20 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-0.5 text-right font-mono text-xs text-ink-primary focus:border-ink-primary focus:outline-none tabular-nums"
+                        aria-label={`Materiale ${item.label}`}
+                        onChange={(v) =>
+                          updatePriceListItem(item.id, { unitCostMaterial: Math.max(0, v) })
+                        }
+                        className="inline-flex w-20 items-center rounded-sm border border-canvas-border bg-canvas-bg focus-within:border-ink-primary"
+                        inputClassName="w-full bg-transparent px-2 py-0.5 text-right font-mono text-xs text-ink-primary focus:outline-none tabular-nums"
                       />
                     </td>
                     <td className="px-2 py-1.5 text-right">
-                      <input
-                        type="number"
+                      <NumericInput
                         min={0}
                         step={0.5}
                         value={item.unitCostLabor}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (!Number.isNaN(v)) {
-                            updatePriceListItem(item.id, { unitCostLabor: Math.max(0, v) });
-                          }
-                        }}
-                        className="w-20 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-0.5 text-right font-mono text-xs text-ink-primary focus:border-ink-primary focus:outline-none tabular-nums"
+                        aria-label={`Manodopera ${item.label}`}
+                        onChange={(v) =>
+                          updatePriceListItem(item.id, { unitCostLabor: Math.max(0, v) })
+                        }
+                        className="inline-flex w-20 items-center rounded-sm border border-canvas-border bg-canvas-bg focus-within:border-ink-primary"
+                        inputClassName="w-full bg-transparent px-2 py-0.5 text-right font-mono text-xs text-ink-primary focus:outline-none tabular-nums"
                       />
                     </td>
                     <td className="px-2 py-1.5 text-right">
-                      <input
-                        type="number"
+                      <NumericInput
                         min={0}
                         max={100}
                         step={1}
                         value={item.wastePercent}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (!Number.isNaN(v)) {
-                            updatePriceListItem(item.id, {
-                              wastePercent: Math.max(0, Math.min(100, v)),
-                            });
-                          }
-                        }}
-                        className="w-16 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-0.5 text-right font-mono text-xs text-ink-primary focus:border-ink-primary focus:outline-none tabular-nums"
+                        aria-label={`Sfrido ${item.label}`}
+                        onChange={(v) =>
+                          updatePriceListItem(item.id, {
+                            wastePercent: Math.max(0, Math.min(100, v)),
+                          })
+                        }
+                        className="inline-flex w-16 items-center rounded-sm border border-canvas-border bg-canvas-bg focus-within:border-ink-primary"
+                        inputClassName="w-full bg-transparent px-2 py-0.5 text-right font-mono text-xs text-ink-primary focus:outline-none tabular-nums"
                       />
                     </td>
                     <td className="px-2 py-1.5 text-right font-mono font-semibold tabular-nums text-ink-primary">

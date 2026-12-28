@@ -10,6 +10,7 @@ import {
   type FurnitureSizeVariant,
 } from '@/data/furnitureCatalog';
 import { FurniturePreviewSvg } from '@/components/ui/FurniturePreviewSvg';
+import { NumericInput } from '@/components/ui/NumericInput';
 import { useUiStore } from '@/store/useUiStore';
 
 interface FurnitureCatalogBrowserProps {
@@ -242,18 +243,14 @@ export function FurnitureCatalogBrowser({
           ).map((dim) => (
             <label key={dim.field} className="flex flex-col gap-0.5">
               <span className="font-mono text-[9px] uppercase text-ink-muted">{dim.label}</span>
-              <input
-                type="number"
+              <NumericInput
                 min={dim.min}
                 max={600}
                 value={dim.val}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  if (!Number.isNaN(n)) {
-                    updateDraft({ [dim.field]: Math.max(dim.min, n) });
-                  }
-                }}
-                className="w-full rounded-sm border border-canvas-border bg-canvas-surface px-1 py-0.5 font-mono text-[10.5px] text-ink-primary focus:border-ink-primary focus:outline-none tabular-nums"
+                aria-label={dim.label}
+                onChange={(n) => updateDraft({ [dim.field]: Math.max(dim.min, n) })}
+                className="flex items-center rounded-sm border border-canvas-border bg-canvas-surface focus-within:border-ink-primary"
+                inputClassName="w-full bg-transparent px-1 py-0.5 font-mono text-[10.5px] text-ink-primary focus:outline-none tabular-nums"
               />
             </label>
           ))}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -43,6 +43,7 @@ import {
   hasFurnitureMepPreset,
 } from '@/engine/furnitureMepPresets';
 import { FurnitureCatalogBrowser } from '@/components/ui/FurnitureCatalogBrowser';
+import { NumericInput } from '@/components/ui/NumericInput';
 import {
   FLOOR_MATERIAL_OPTIONS,
   WALL_MATERIAL_OPTIONS,
@@ -100,27 +101,15 @@ function NumberField({
   return (
     <label className="flex flex-col gap-1">
       <span className="text-[11px] font-medium text-ink-secondary">{label}</span>
-      <div className="flex items-center border border-canvas-border bg-canvas-surface rounded-sm focus-within:border-ink-primary">
-        <input
-          type="number"
-          value={Number.isFinite(value) ? Math.round(value * 100) / 100 : 0}
-          min={min}
-          max={max}
-          step={step}
-          onChange={(e) => {
-            const parsed = Number(e.target.value);
-            if (!Number.isNaN(parsed)) {
-              onChange(parsed);
-            }
-          }}
-          className="w-full bg-transparent px-2 py-1 font-mono text-xs text-ink-primary focus:outline-none tabular-nums"
-        />
-        {unit && (
-          <span className="pr-2 font-mono text-[10px] text-ink-muted select-none">
-            {unit}
-          </span>
-        )}
-      </div>
+      <NumericInput
+        value={value}
+        unit={unit}
+        min={min}
+        max={max}
+        step={step}
+        onChange={onChange}
+        aria-label={label}
+      />
     </label>
   );
 }
@@ -158,6 +147,17 @@ export function RightInspector() {
   const activeTool = useUiStore((s) => s.activeTool);
   const setActiveTool = useUiStore((s) => s.setActiveTool);
   const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const inspectorFocusCounter = useUiStore((s) => s.inspectorFocusCounter);
+  const propsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [inspectorFlash, setInspectorFlash] = useState(false);
+
+  useEffect(() => {
+    if (inspectorFocusCounter === 0) return;
+    propsScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    setInspectorFlash(true);
+    const t = window.setTimeout(() => setInspectorFlash(false), 650);
+    return () => window.clearTimeout(t);
+  }, [inspectorFocusCounter]);
   const activeFloor = getActiveFloor(project, activeFloorId);
   const draft = useUiStore((s) => s.draft);
   const updateDraft = useUiStore((s) => s.updateDraft);
@@ -535,7 +535,12 @@ export function RightInspector() {
   return (
     <aside className="flex w-72 shrink-0 flex-col border-l border-canvas-border bg-canvas-surface select-none overflow-hidden">
       {/* Upper Panel: Contextual Properties */}
-      <div className="flex-1 overflow-y-auto p-3 border-b border-canvas-border">
+      <div
+        ref={propsScrollRef}
+        className={`flex-1 overflow-y-auto p-3 border-b border-canvas-border transition-colors ${
+          inspectorFlash ? 'bg-sky-50/60' : ''
+        }`}
+      >
         <div className="flex items-center justify-between pb-2 mb-3 border-b border-canvas-border">
           <div className="flex items-center gap-1.5">
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-secondary" />

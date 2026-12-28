@@ -106,6 +106,8 @@ export function StatusBar() {
   const updateSnap = useUiStore((s) => s.updateSnap);
   const setActiveTab = useUiStore((s) => s.setActiveTab);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
+  const activeTool = useUiStore((s) => s.activeTool);
+  const placementRotation = useUiStore((s) => s.placementRotation);
   const notification = useUiStore((s) => s.notification);
 
   const complianceSummary = useMemo(() => {
@@ -131,6 +133,15 @@ export function StatusBar() {
           {activeFloor.name} (+{(activeFloor.elevationCm / 100).toFixed(2)} m) ·{' '}
           {activeFloor.floorplan.pixelsPerMeter.toFixed(1)} px/m
         </span>
+
+        {activeTool === 'furniture' && (
+          <>
+            <span className="text-canvas-borderStrong">|</span>
+            <span className="rounded-sm border border-sky-300 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800 tabular-nums">
+              {placementRotation}° · R ruota · Esc annulla
+            </span>
+          </>
+        )}
 
         {notification && (
           <>

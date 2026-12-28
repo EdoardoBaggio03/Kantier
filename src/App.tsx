@@ -4,6 +4,7 @@ import { LeftToolbar } from '@/components/layout/LeftToolbar';
 import { RightInspector } from '@/components/layout/RightInspector';
 import { StatusBar } from '@/components/layout/StatusBar';
 import { ShortcutsModal } from '@/components/layout/ShortcutsModal';
+import { ContextMenu } from '@/components/layout/ContextMenu';
 import { AutoMepModal } from '@/components/layout/AutoMepModal';
 import { UpdateBanner } from '@/components/layout/UpdateBanner';
 import { Canvas2D } from '@/components/viewport2d/Canvas2D';
@@ -23,7 +24,18 @@ import {
   getSavedActiveConfigId,
 } from '@/services/configStore';
 import { useUiStore } from '@/store/useUiStore';
-import { getActiveFloor } from '@/data/defaults';
+import {
+  copySelection,
+  cutSelection,
+  deleteSelection,
+  duplicateSelection,
+  isEditingText,
+  nudgeSelection,
+  pasteFromClipboard,
+  redoProject,
+  rotateSelectedFurniture,
+  undoProject,
+} from '@/services/editorActions';
 import type { EditorTool } from '@/types/tools';
 
 const TOOL_SHORTCUTS: Record<string, EditorTool> = {
@@ -31,7 +43,7 @@ const TOOL_SHORTCUTS: Record<string, EditorTool> = {
   k: 'calibrate',
   w: 'wall',
   d: 'door',
-  f: 'window',
+  i: 'window',
   r: 'room',
   n: 'mep_node',
   p: 'mep_route',
@@ -42,19 +54,6 @@ const TOOL_SHORTCUTS: Record<string, EditorTool> = {
 export function App() {
   const activeTab = useUiStore((s) => s.activeTab);
   const viewMode = useUiStore((s) => s.viewMode);
-  const activeTool = useUiStore((s) => s.activeTool);
-  const selection = useUiStore((s) => s.selection);
-  const setSelection = useUiStore((s) => s.setSelection);
-  const setActiveTool = useUiStore((s) => s.setActiveTool);
-
-  const deleteWall = useProjectStore((s) => s.deleteWall);
-  const deleteOpening = useProjectStore((s) => s.deleteOpening);
-  const deleteRoom = useProjectStore((s) => s.deleteRoom);
-  const deleteMepNode = useProjectStore((s) => s.deleteMepNode);
-  const deleteMepRoute = useProjectStore((s) => s.deleteMepRoute);
-  const addFurniture = useProjectStore((s) => s.addFurniture);
-  const updateFurniture = useProjectStore((s) => s.updateFurniture);
-  const deleteFurniture = useProjectStore((s) => s.deleteFurniture);
   const notify = useUiStore((s) => s.notify);
 
   // Seed IndexedDB with the bundled welcome demo & smart auto-load
@@ -128,146 +127,174 @@ export function App() {
     };
   }, [draggingSplit]);
 
-  // Global CAD keyboard shortcuts (Undo, Redo, Delete selection, tool hotkeys)
+  // Centralized global CAD keyboard shortcuts (clipboard, undo/redo, delete, rotate, nudge, view & tool hotkeys)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (useUiStore.getState().walkMode3D) return;
-      const target = e.target;
-      const inInput =
-        target instanceof HTMLElement &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
+      const ui = useUiStore.getState();
+      if (ui.walkMode3D) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (inInput) return;
-        e.preventDefault();
-        if (e.shiftKey) {
-          useProjectStore.temporal.getState().redo();
-        } else {
-          useProjectStore.temporal.getState().undo();
-        }
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        if (inInput) return;
-        e.preventDefault();
-        useProjectStore.temporal.getState().redo();
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-        if (inInput) return;
-        if (selection?.kind === 'furniture') {
+      // Escape always works to close overlays/modals (NumericInput stops propagation when canceling edits)
+      if (e.key === 'Escape') {
+        if (ui.contextMenu) {
           e.preventDefault();
-          const proj = useProjectStore.getState().project;
-          const floor = getActiveFloor(proj, useUiStore.getState().activeFloorId);
-          const item = floor.furniture.find((f) => f.id === selection.id);
-          if (item) {
-            const newId = addFurniture({
-              ...item,
-              position: {
-                x: item.position.x + 25,
-                y: item.position.y + 25,
-                z: item.position.z,
-              },
-            });
-            setSelection({ kind: 'furniture', id: newId });
-            notify(`Arredo "${item.name}" duplicato.`);
+          ui.closeContextMenu();
+          return;
+        }
+        if (ui.shortcutsModalOpen) {
+          e.preventDefault();
+          ui.setShortcutsModalOpen(false);
+          return;
+        }
+        // In 3D-only mode (no Canvas2D mounted), Escape also cancels tool or clears selection
+        if (ui.viewMode === '3d' && !isEditingText(e)) {
+          if (ui.activeTool !== 'select') {
+            ui.setActiveTool('select');
+          } else if (ui.selection) {
+            ui.setSelection(null);
           }
         }
         return;
       }
 
-      if (inInput) return;
+      // Guardrail: never hijack shortcuts when editing text/numeric inputs
+      if (isEditingText(e)) return;
 
-      // Rotate selected furniture by +90° with R key
-      if (
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'r' &&
-        activeTool === 'select' &&
-        selection?.kind === 'furniture'
-      ) {
+      const mod = e.ctrlKey || e.metaKey;
+      const lower = e.key.toLowerCase();
+
+      // ? toggles ShortcutsModal
+      if (!mod && !e.altKey && e.key === '?') {
         e.preventDefault();
-        const proj = useProjectStore.getState().project;
-        const floor = getActiveFloor(proj, useUiStore.getState().activeFloorId);
-        const item = floor.furniture.find((f) => f.id === selection.id);
-        if (item) {
-          updateFurniture(item.id, {
-            rotation: { ...item.rotation, z: (item.rotation.z + 90) % 360 },
-          });
+        ui.setShortcutsModalOpen(!ui.shortcutsModalOpen);
+        return;
+      }
+
+      if (mod && lower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          redoProject();
+        } else {
+          undoProject();
         }
         return;
       }
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selection && activeTool === 'select') {
-        if (selection.kind === 'wall') {
-          e.preventDefault();
-          deleteWall(selection.id);
-          setSelection(null);
-          return;
-        }
-        if (selection.kind === 'opening') {
-          e.preventDefault();
-          deleteOpening(selection.id);
-          setSelection(null);
-          return;
-        }
-        if (selection.kind === 'room') {
-          e.preventDefault();
-          deleteRoom(selection.id);
-          setSelection(null);
-          return;
-        }
-        if (selection.kind === 'mep_node') {
-          e.preventDefault();
-          deleteMepNode(selection.id);
-          setSelection(null);
-          return;
-        }
-        if (selection.kind === 'mep_route') {
-          e.preventDefault();
-          deleteMepRoute(selection.id);
-          setSelection(null);
-          return;
-        }
-        if (selection.kind === 'furniture') {
-          e.preventDefault();
-          deleteFurniture(selection.id);
-          setSelection(null);
-          return;
-        }
+      if (mod && lower === 'y') {
+        e.preventDefault();
+        redoProject();
+        return;
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        const mappedTool = TOOL_SHORTCUTS[e.key.toLowerCase()];
+      if (ui.activeTab !== 'project') return;
+
+      if (mod && lower === 'c') {
+        if (copySelection()) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if (mod && lower === 'x') {
+        if (cutSelection()) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if (mod && lower === 'v') {
+        const targetPt = ui.cursorInCanvas2D ? ui.cursorWorldCm : null;
+        if (pasteFromClipboard(targetPt)) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if (mod && lower === 'd') {
+        e.preventDefault();
+        duplicateSelection();
+        return;
+      }
+
+      // Rotation (R = +90°, Shift+R = -90°, Alt+R = +15°, Alt+Shift+R = -15°)
+      if (!mod && lower === 'r') {
+        // Active 2D drag rotation is handled directly inside Canvas2D so position+rotation commit atomically
+        if (ui.isDraggingFurniture2D) return;
+
+        const delta = e.altKey ? (e.shiftKey ? -15 : 15) : e.shiftKey ? -90 : 90;
+
+        if (ui.activeTool === 'furniture') {
+          e.preventDefault();
+          ui.rotatePlacement(delta);
+          return;
+        }
+
+        if (
+          ui.selection?.kind === 'furniture' &&
+          (ui.activeTool === 'select' || ui.viewMode === '3d')
+        ) {
+          e.preventDefault();
+          rotateSelectedFurniture(delta);
+          return;
+        }
+
+        // Plain R with no furniture active switches to Room tool
+        if (!e.shiftKey && !e.altKey) {
+          ui.setActiveTool('room');
+        }
+        return;
+      }
+
+      // Delete / Backspace removes selected element in Select mode (or 3D view)
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        ui.selection &&
+        (ui.activeTool === 'select' || ui.viewMode === '3d')
+      ) {
+        if (deleteSelection()) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      // Arrow keys: fine nudge (5 cm, or 1 cm with Shift) with Undo grouping
+      if (
+        !mod &&
+        !e.altKey &&
+        ui.selection &&
+        (ui.activeTool === 'select' || ui.viewMode === '3d') &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        const step = e.shiftKey ? 1 : 5;
+        const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+        const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+        if (nudgeSelection(dx, dy)) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      // F: Fit view to model (2D + 3D)
+      if (!mod && !e.altKey && !e.shiftKey && lower === 'f') {
+        e.preventDefault();
+        ui.triggerResetView();
+        return;
+      }
+
+      // Single-letter tool hotkeys
+      if (!mod && !e.altKey && !e.shiftKey) {
+        const mappedTool = TOOL_SHORTCUTS[lower];
         if (mappedTool) {
-          setActiveTool(mappedTool);
+          ui.setActiveTool(mappedTool);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    activeTool,
-    selection,
-    deleteWall,
-    deleteOpening,
-    deleteRoom,
-    deleteMepNode,
-    deleteMepRoute,
-    addFurniture,
-    updateFurniture,
-    deleteFurniture,
-    setSelection,
-    setActiveTool,
-    notify,
-  ]);
+  }, []);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas-bg text-ink-primary">
@@ -339,6 +366,7 @@ export function App() {
       </div>
 
       <StatusBar />
+      <ContextMenu />
       <CalibrationModal />
       <ShortcutsModal />
       <AutoMepModal />

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Point2D } from '@/types/project';
+import type { FurnitureItem, MepNode, Point2D, Wall } from '@/types/project';
 import type { ProjectConfigSummary } from '@/services/configStore';
 import { getSavedActiveConfigId } from '@/services/configStore';
 import type {
@@ -21,6 +21,37 @@ export interface CalibrationSegment {
   distanceCm: number;
 }
 
+export type ClipboardPayload =
+  | {
+      kind: 'furniture';
+      data: Omit<FurnitureItem, 'id'>;
+      sourceFloorId: string;
+      pasteCount: number;
+      lastAnchorKey: string | null;
+    }
+  | {
+      kind: 'mep_node';
+      data: Omit<MepNode, 'id'>;
+      sourceFloorId: string;
+      pasteCount: number;
+      lastAnchorKey: string | null;
+    }
+  | {
+      kind: 'wall';
+      data: Omit<Wall, 'id'>;
+      sourceFloorId: string;
+      pasteCount: number;
+      lastAnchorKey: string | null;
+    };
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  target: SelectionTarget | null;
+  worldPoint2D?: Point2D | null;
+  source: '2d' | '3d';
+}
+
 export interface UiStore {
   activeTool: EditorTool;
   viewMode: ViewMode;
@@ -33,10 +64,18 @@ export interface UiStore {
 
   // Live 2D viewport feedback
   cursorWorldCm: Point2D | null;
+  cursorInCanvas2D: boolean;
   activeSnapKind: SnapKind;
   zoomPercent: number;
   resetViewCounter: number;
   showGhostFloor2D: boolean;
+
+  // Placement rotation, clipboard, context menu & inspector focus
+  placementRotation: number;
+  isDraggingFurniture2D: boolean;
+  clipboard: ClipboardPayload | null;
+  contextMenu: ContextMenuState | null;
+  inspectorFocusCounter: number;
 
   // 2-point floorplan calibration modal state
   pendingCalibration: CalibrationSegment | null;
@@ -95,9 +134,18 @@ export interface UiStore {
   updateDraft: (patch: Partial<DraftToolSettings>) => void;
 
   setCursorFeedback: (point: Point2D | null, snapKind: SnapKind) => void;
+  setCursorInCanvas2D: (inside: boolean) => void;
   setZoomPercent: (zoomPercent: number) => void;
   triggerResetView: () => void;
   setShowGhostFloor2D: (show: boolean) => void;
+
+  setPlacementRotation: (deg: number) => void;
+  rotatePlacement: (deltaDeg: number) => void;
+  setDraggingFurniture2D: (dragging: boolean) => void;
+  setClipboard: (payload: ClipboardPayload | null) => void;
+  openContextMenu: (menu: ContextMenuState) => void;
+  closeContextMenu: () => void;
+  triggerInspectorFocus: () => void;
 
   setPendingCalibration: (seg: CalibrationSegment | null) => void;
 
@@ -205,10 +253,17 @@ export const useUiStore = create<UiStore>((set) => ({
   },
 
   cursorWorldCm: null,
+  cursorInCanvas2D: false,
   activeSnapKind: 'none',
   zoomPercent: 100,
   resetViewCounter: 0,
   showGhostFloor2D: false,
+
+  placementRotation: 0,
+  isDraggingFurniture2D: false,
+  clipboard: null,
+  contextMenu: null,
+  inspectorFocusCounter: 0,
 
   pendingCalibration: null,
 
@@ -246,10 +301,12 @@ export const useUiStore = create<UiStore>((set) => ({
 
   setActiveTool: (tool) =>
     set((state) => {
+      const nextPlacementRot = tool === 'furniture' ? state.placementRotation : 0;
       // Automatically synchronize opening draft presets when switching between door and window tools
       if (tool === 'door') {
         return {
           activeTool: tool,
+          placementRotation: 0,
           draft: {
             ...state.draft,
             openingType: 'door',
@@ -262,6 +319,7 @@ export const useUiStore = create<UiStore>((set) => ({
       if (tool === 'window') {
         return {
           activeTool: tool,
+          placementRotation: 0,
           draft: {
             ...state.draft,
             openingType: 'window',
@@ -271,12 +329,13 @@ export const useUiStore = create<UiStore>((set) => ({
           },
         };
       }
-      return { activeTool: tool };
+      return { activeTool: tool, placementRotation: nextPlacementRot };
     }),
 
-  setViewMode: (viewMode) => set({ viewMode }),
-  setActiveTab: (activeTab) => set({ activeTab }),
-  setActiveFloorId: (activeFloorId) => set({ activeFloorId, selection: null }),
+  setViewMode: (viewMode) => set({ viewMode, contextMenu: null }),
+  setActiveTab: (activeTab) => set({ activeTab, contextMenu: null }),
+  setActiveFloorId: (activeFloorId) =>
+    set({ activeFloorId, selection: null, contextMenu: null }),
   setSelection: (selection) => set({ selection }),
 
   updateSnap: (patch) =>
@@ -285,16 +344,38 @@ export const useUiStore = create<UiStore>((set) => ({
     })),
 
   updateDraft: (patch) =>
-    set((state) => ({
-      draft: { ...state.draft, ...patch },
-    })),
+    set((state) => {
+      const presetChanged =
+        patch.furniturePresetKey !== undefined &&
+        patch.furniturePresetKey !== state.draft.furniturePresetKey;
+      return {
+        draft: { ...state.draft, ...patch },
+        ...(presetChanged ? { placementRotation: 0 } : {}),
+      };
+    }),
 
   setCursorFeedback: (cursorWorldCm, activeSnapKind) =>
     set({ cursorWorldCm, activeSnapKind }),
+  setCursorInCanvas2D: (cursorInCanvas2D) =>
+    set((state) => (state.cursorInCanvas2D === cursorInCanvas2D ? state : { cursorInCanvas2D })),
 
   setZoomPercent: (zoomPercent) => set({ zoomPercent }),
   triggerResetView: () => set((state) => ({ resetViewCounter: state.resetViewCounter + 1 })),
   setShowGhostFloor2D: (showGhostFloor2D) => set({ showGhostFloor2D }),
+
+  setPlacementRotation: (deg) =>
+    set({ placementRotation: ((Math.round(deg) % 360) + 360) % 360 }),
+  rotatePlacement: (deltaDeg) =>
+    set((state) => ({
+      placementRotation: ((Math.round(state.placementRotation + deltaDeg) % 360) + 360) % 360,
+    })),
+  setDraggingFurniture2D: (isDraggingFurniture2D) => set({ isDraggingFurniture2D }),
+  setClipboard: (clipboard) => set({ clipboard }),
+  openContextMenu: (contextMenu) => set({ contextMenu }),
+  closeContextMenu: () =>
+    set((state) => (state.contextMenu === null ? state : { contextMenu: null })),
+  triggerInspectorFocus: () =>
+    set((state) => ({ inspectorFocusCounter: state.inspectorFocusCounter + 1 })),
 
   setPendingCalibration: (pendingCalibration) => set({ pendingCalibration }),
 
@@ -386,6 +467,7 @@ export const useUiStore = create<UiStore>((set) => ({
         showAllFloors3D: true,
         xrayEnabled: false,
         selection: null,
+        contextMenu: null,
         openDoorIds: {},
         hoveredDoorId: null,
       };

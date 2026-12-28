@@ -30,7 +30,7 @@ const TOOLS: ToolItem[] = [
   { id: 'calibrate', label: 'Calibra Scala', shortcut: 'K', icon: Scaling, group: 'nav' },
   { id: 'wall', label: 'Muro', shortcut: 'W', icon: Minus, group: 'arch' },
   { id: 'door', label: 'Porta', shortcut: 'D', icon: DoorOpen, group: 'arch' },
-  { id: 'window', label: 'Finestra', shortcut: 'F', icon: AppWindow, group: 'arch' },
+  { id: 'window', label: 'Finestra', shortcut: 'I', icon: AppWindow, group: 'arch' },
   { id: 'room', label: 'Stanza', shortcut: 'R', icon: Pentagon, group: 'arch' },
   {
     id: 'mep_node',
@@ -123,7 +123,7 @@ export function LeftToolbar() {
         <button
           type="button"
           onClick={triggerResetView}
-          title="Centra vista (Origine / Adatta)"
+          title="Adatta vista al modello (F)"
           className="flex h-8 w-10 items-center justify-center rounded-sm text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary transition-colors"
         >
           <Crosshair className="h-4 w-4" />

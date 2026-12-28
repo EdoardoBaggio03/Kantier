@@ -3,31 +3,48 @@ import { useUiStore } from '@/store/useUiStore';
 
 const SHORTCUT_GROUPS: { title: string; rows: [string, string][] }[] = [
   {
-    title: 'Strumenti Disegno e Impianti',
+    title: 'Navigazione',
     rows: [
-      ['V', 'Seleziona / Sposta elementi'],
-      ['K', 'Calibra scala planimetria (2 punti)'],
-      ['W', 'Disegna Muro (digita lunghezza + Invio)'],
-      ['D', 'Inserisci Porta su muro'],
-      ['F', 'Inserisci Finestra su muro'],
-      ['R', 'Disegna Stanza · oppure Ruota +90° su arredo selezionato'],
-      ['N', 'Posiziona Nodo Impianto (snap a filo muro)'],
-      ['P', 'Traccia Tubo / Corrugato 3D ortogonale'],
-      ['A', 'Posiziona Arredo / Ingombro parametrico'],
-      ['M', 'Misura righello'],
+      ['Rotella', 'Zoom centrato sul cursore (2D e 3D)'],
+      ['Trascina SX (sfondo / stanza)', 'Pan fluido in vista 2D (strumento Seleziona)'],
+      ['Spazio + Trascina SX / Rotella', 'Pan fluido 2D con qualsiasi strumento attivo'],
+      ['F', 'Adatta / centra la vista sul modello'],
+      ['Tasto DX', 'Menu contestuale (2D e 3D Orbita) · chiude catena attiva'],
+      ['?', 'Apri / chiudi questa legenda scorciatoie'],
     ],
   },
   {
-    title: 'Navigazione e Modifica',
+    title: 'Selezione & Modifica',
     rows: [
-      ['Rotella', 'Zoom centrato sul cursore (2D e 3D)'],
-      ['Tasto centrale / Spazio + SX', 'Pan fluido sul tavolo da disegno 2D'],
-      ['Ctrl + Z / Ctrl + Y', 'Annulla / Ripeti (Undo / Redo)'],
-      ['Ctrl + D', 'Duplica arredo selezionato'],
-      ['Canc', 'Elimina elemento selezionato'],
-      ['E (in Cammina 3D)', 'Apri / chiudi porta evidenziata'],
-      ['P (in Cammina 3D)', 'Scatta foto PNG HD in prima persona'],
-      ['Esc / Tasto DX', 'Annulla comando o chiude catena muro'],
+      ['Ctrl + C / Ctrl + X / Ctrl + V', 'Copia / Taglia / Incolla (anche tra piani)'],
+      ['Ctrl + D', 'Duplica elemento selezionato (+25 cm)'],
+      ['Ctrl + Z / Ctrl + Y (o Ctrl+Shift+Z)', 'Annulla / Ripeti (Undo / Redo)'],
+      ['Canc / Backspace', 'Elimina elemento selezionato'],
+      ['R / Shift + R / Alt + R', 'Ruota arredo +90° / −90° / +15° (anche durante il drag)'],
+      ['Frecce / Shift + Frecce', 'Spostamento fine di 5 cm / 1 cm'],
+      ['Esc', 'Chiude menu → annulla strumento → deseleziona'],
+    ],
+  },
+  {
+    title: 'Piazzamento & Strumenti',
+    rows: [
+      ['V', 'Seleziona / Sposta elementi'],
+      ['W', 'Disegna Muro (digita lunghezza + Invio)'],
+      ['D / I', 'Inserisci Porta / Finestra su muro'],
+      ['R (senza arredo selezionato)', 'Disegna Stanza (poligono)'],
+      ['A', 'Posiziona Arredo (R / Shift+R ruota il ghost prima del click)'],
+      ['N / P', 'Posiziona Nodo Impianto / Traccia Tubo 3D'],
+      ['K / M', 'Calibra scala planimetria / Misura righello'],
+    ],
+  },
+  {
+    title: 'Vista 3D',
+    rows: [
+      ['Tasto SX / DX / Rotella', 'Orbita / Pan / Zoom in modalità Orbita'],
+      ['Tasto DX rapido (≤ 4 px)', 'Menu contestuale su arredi, nodi, muri e stanze'],
+      ['WASD / Frecce (in Cammina)', 'Muoviti in prima persona dentro la casa'],
+      ['E (in Cammina)', 'Apri / chiudi la porta evidenziata'],
+      ['P (in Cammina)', 'Scatta foto PNG HD dalla vista attuale'],
     ],
   },
 ];
@@ -44,7 +61,7 @@ export function ShortcutsModal() {
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-lg border border-canvas-borderStrong bg-canvas-surface shadow-lg"
+        className="w-full max-w-xl border border-canvas-borderStrong bg-canvas-surface shadow-lg rounded-md overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-canvas-border bg-canvas-panel px-4 py-2.5">

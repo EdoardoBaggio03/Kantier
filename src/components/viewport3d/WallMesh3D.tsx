@@ -11,6 +11,7 @@ import {
 } from '@/engine/wallExtrusion';
 import { getPbrMaterialSpec } from '@/engine/pbrMaterials';
 import { useUiStore } from '@/store/useUiStore';
+import { isRightClickCrisp3D, markMeshContextHandled3D } from '@/services/editorActions';
 
 const NOOP_RAYCAST = () => {};
 const DOOR_ANIM_DURATION_S = 0.5;
@@ -262,8 +263,23 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
     onSelect(opening.id);
   };
 
+  const handleContextMenu = (e: ThreeEvent<MouseEvent>) => {
+    if (useUiStore.getState().walkMode3D) return;
+    e.stopPropagation();
+    e.nativeEvent.preventDefault();
+    if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
+    markMeshContextHandled3D();
+    onSelect(opening.id);
+    useUiStore.getState().openContextMenu({
+      x: e.nativeEvent.clientX,
+      y: e.nativeEvent.clientY,
+      target: { kind: 'opening', id: opening.id },
+      source: '3d',
+    });
+  };
+
   return (
-    <group position={[centerU, sillM, 0]} onClick={handleClick}>
+    <group position={[centerU, sillM, 0]} onClick={handleClick} onContextMenu={handleContextMenu}>
       {/* Left jamb */}
       <mesh
         position={[-widthM / 2 + frameThickness / 2, heightM / 2, 0]}
@@ -851,6 +867,21 @@ export const WallMesh3D = memo(function WallMesh3D({
     onSelectWall(wall.id);
   };
 
+  const handleWallContextMenu = (e: ThreeEvent<MouseEvent>) => {
+    if (useUiStore.getState().walkMode3D) return;
+    e.stopPropagation();
+    e.nativeEvent.preventDefault();
+    if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
+    markMeshContextHandled3D();
+    onSelectWall(wall.id);
+    useUiStore.getState().openContextMenu({
+      x: e.nativeEvent.clientX,
+      y: e.nativeEvent.clientY,
+      target: { kind: 'wall', id: wall.id },
+      source: '3d',
+    });
+  };
+
   return (
     <group
       ref={wallGroupRef}
@@ -864,6 +895,7 @@ export const WallMesh3D = memo(function WallMesh3D({
           castShadow={!isTransparent}
           receiveShadow={!isTransparent}
           onClick={handleWallClick}
+          onContextMenu={handleWallContextMenu}
         >
           <meshStandardMaterial
             color={pbr.color}

@@ -4,6 +4,7 @@ import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
+import { isRightClickCrisp3D, markMeshContextHandled3D } from '@/services/editorActions';
 import {
   LAYER_META,
   MEP_MATERIAL_PRESETS,
@@ -166,6 +167,21 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
     onSelect(node.id);
   };
 
+  const handleContextMenu = (e: ThreeEvent<MouseEvent>) => {
+    if (useUiStore.getState().walkMode3D) return;
+    e.stopPropagation();
+    e.nativeEvent.preventDefault();
+    if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
+    markMeshContextHandled3D();
+    onSelect(node.id);
+    useUiStore.getState().openContextMenu({
+      x: e.nativeEvent.clientX,
+      y: e.nativeEvent.clientY,
+      target: { kind: 'mep_node', id: node.id },
+      source: '3d',
+    });
+  };
+
   const showBadge = showLabels && (hovered || selected);
   const badgeText = `${node.circuit || MEP_NODE_PRESETS[node.subtype].label} · Z=${Math.round(roofZCm)} cm`;
 
@@ -174,6 +190,7 @@ const MepNodeMesh3D = memo(function MepNodeMesh3D({
       position={pos}
       rotation={[0, rotY, 0]}
       onClick={handleClick}
+      onContextMenu={handleContextMenu}
       onPointerOver={(e) => {
         e.stopPropagation();
         setHovered(true);
@@ -1051,6 +1068,27 @@ function InstancedPipeLayer({
           onSelectRoute(entry.routeId);
         };
 
+  const handleContextMenu =
+    mode === 'chase' || !onSelectRoute
+      ? undefined
+      : (e: ThreeEvent<MouseEvent>) => {
+          if (useUiStore.getState().walkMode3D) return;
+          if (e.instanceId === undefined) return;
+          const entry = entries[e.instanceId];
+          if (!entry || !('routeId' in entry)) return;
+          e.stopPropagation();
+          e.nativeEvent.preventDefault();
+          if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
+          markMeshContextHandled3D();
+          onSelectRoute(entry.routeId);
+          useUiStore.getState().openContextMenu({
+            x: e.nativeEvent.clientX,
+            y: e.nativeEvent.clientY,
+            target: { kind: 'mep_route', id: entry.routeId },
+            source: '3d',
+          });
+        };
+
   return (
     <instancedMesh
       key={`${mode}_${entries.length}`}
@@ -1061,6 +1099,7 @@ function InstancedPipeLayer({
       frustumCulled={false}
       raycast={mode === 'chase' ? NOOP_RAYCAST : undefined}
       onClick={handleClick}
+      onContextMenu={handleContextMenu}
     />
   );
 }

@@ -7,6 +7,7 @@ import { TransformControls, type OrbitControls } from '@react-three/drei';
 import { getFabricPbrSpec } from '@/engine/pbrMaterials';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
+import { isRightClickCrisp3D, markMeshContextHandled3D } from '@/services/editorActions';
 import { CM_TO_M, toWorld3D } from '@/engine/wallExtrusion';
 import { detectFurnitureClashes } from '@/engine/mepRouting';
 import { resolveCanonicalPresetKey } from '@/data/furnitureCatalog';
@@ -1497,6 +1498,20 @@ function SingleFurnitureItem3D({
         onClick={(e: ThreeEvent<MouseEvent>) => {
           e.stopPropagation();
           onSelect();
+        }}
+        onContextMenu={(e: ThreeEvent<MouseEvent>) => {
+          if (useUiStore.getState().walkMode3D) return;
+          e.stopPropagation();
+          e.nativeEvent.preventDefault();
+          if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
+          markMeshContextHandled3D();
+          onSelect();
+          useUiStore.getState().openContextMenu({
+            x: e.nativeEvent.clientX,
+            y: e.nativeEvent.clientY,
+            target: { kind: 'furniture', id: item.id },
+            source: '3d',
+          });
         }}
       >
         {item.mode === 'glb' && !item.customModelId ? (

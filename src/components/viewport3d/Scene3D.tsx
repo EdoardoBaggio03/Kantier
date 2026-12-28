@@ -32,6 +32,12 @@ import {
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import {
+  consumeMeshContextHandled3D,
+  isRightClickCrisp3D,
+  markMeshContextHandled3D,
+  markRightPointerDown3D,
+} from '@/services/editorActions';
+import {
   CM_TO_M,
   buildFloorSlabGeometry,
   buildRoomFloorGeometry,
@@ -228,6 +234,21 @@ const RoomFloorMesh3D = memo(function RoomFloorMesh3D({
     onSelect(room.id);
   };
 
+  const handleContextMenu = (e: ThreeEvent<MouseEvent>) => {
+    if (useUiStore.getState().walkMode3D) return;
+    e.stopPropagation();
+    e.nativeEvent.preventDefault();
+    if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
+    markMeshContextHandled3D();
+    onSelect(room.id);
+    useUiStore.getState().openContextMenu({
+      x: e.nativeEvent.clientX,
+      y: e.nativeEvent.clientY,
+      target: { kind: 'room', id: room.id },
+      source: '3d',
+    });
+  };
+
   return (
     <mesh
       geometry={geometry}
@@ -235,6 +256,7 @@ const RoomFloorMesh3D = memo(function RoomFloorMesh3D({
       rotation={[-Math.PI / 2, 0, 0]}
       receiveShadow={shadowsEnabled && !isTransparent}
       onClick={handleClick}
+      onContextMenu={handleContextMenu}
     >
       <meshStandardMaterial
         color={pbr.color}
@@ -1201,6 +1223,23 @@ export function Scene3D() {
     <div
       id="kantier-3d-viewport"
       className="relative h-full w-full overflow-hidden bg-[#EAE8E1] select-none"
+      onPointerDownCapture={(e) => {
+        if (e.button === 2) {
+          markRightPointerDown3D(e.clientX, e.clientY);
+        }
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        if (useUiStore.getState().walkMode3D) return;
+        if (consumeMeshContextHandled3D()) return;
+        if (!isRightClickCrisp3D(e.clientX, e.clientY)) return;
+        useUiStore.getState().openContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          target: null,
+          source: '3d',
+        });
+      }}
     >
       {walkMode3D ? (
         <>

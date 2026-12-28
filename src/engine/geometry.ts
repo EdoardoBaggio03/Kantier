@@ -2,6 +2,9 @@ import type { Point2D, Point3D, Room, UnitMode, Wall } from '@/types/project';
 import type { SnapKind, SnapSettings } from '@/types/tools';
 
 export function createId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
   const rand = Math.random().toString(36).slice(2, 8);
   const stamp = Date.now().toString(36).slice(-4);
   return `${prefix}_${stamp}${rand}`;
