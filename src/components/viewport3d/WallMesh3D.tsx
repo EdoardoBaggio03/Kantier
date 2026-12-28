@@ -8,8 +8,12 @@ import {
   buildWallGeometry,
   getInteractiveDoorKind,
   getWallTransform3D,
+  hasPerFaceWallFinish,
 } from '@/engine/wallExtrusion';
-import { getPbrMaterialSpec } from '@/engine/pbrMaterials';
+import {
+  getPbrMaterialSpec,
+  getWallFaceFinishPbrSpec,
+} from '@/engine/pbrMaterials';
 import { useUiStore } from '@/store/useUiStore';
 import { isRightClickCrisp3D, markMeshContextHandled3D } from '@/services/editorActions';
 
@@ -803,9 +807,11 @@ export const WallMesh3D = memo(function WallMesh3D({
     [openings, virtualCutouts],
   );
 
+  const hasFaceFinishes = hasPerFaceWallFinish(wall);
+
   const geometry = useMemo(
-    () => buildWallGeometry(wall, geometryOpenings),
-    [wall, geometryOpenings],
+    () => buildWallGeometry(wall, geometryOpenings, hasFaceFinishes),
+    [wall, geometryOpenings, hasFaceFinishes],
   );
 
   const edgesGeometry = useMemo(
@@ -855,6 +861,24 @@ export const WallMesh3D = memo(function WallMesh3D({
     [selectedWall, xrayEnabled, wall.material, baseColor, renderRealistic],
   );
 
+  const useSplitMaterials = hasFaceFinishes && !selectedWall && !xrayEnabled;
+
+  const pbrSideA = useMemo(
+    () =>
+      useSplitMaterials
+        ? getWallFaceFinishPbrSpec(wall.finishSideA, wall.material, baseColor, renderRealistic)
+        : null,
+    [useSplitMaterials, wall.finishSideA, wall.material, baseColor, renderRealistic],
+  );
+
+  const pbrSideB = useMemo(
+    () =>
+      useSplitMaterials
+        ? getWallFaceFinishPbrSpec(wall.finishSideB, wall.material, baseColor, renderRealistic)
+        : null,
+    [useSplitMaterials, wall.finishSideB, wall.material, baseColor, renderRealistic],
+  );
+
   const edgeColor = selectedWall
     ? '#0284C7'
     : wall.type === 'load_bearing'
@@ -862,19 +886,21 @@ export const WallMesh3D = memo(function WallMesh3D({
       : '#6E7068';
 
   const handleWallClick = (e: ThreeEvent<MouseEvent>) => {
-    if (useUiStore.getState().walkMode3D) return;
+    const ui = useUiStore.getState();
+    if (ui.walkMode3D || ui.presentationMode) return;
     e.stopPropagation();
     onSelectWall(wall.id);
   };
 
   const handleWallContextMenu = (e: ThreeEvent<MouseEvent>) => {
-    if (useUiStore.getState().walkMode3D) return;
+    const ui = useUiStore.getState();
+    if (ui.walkMode3D || ui.presentationMode) return;
     e.stopPropagation();
     e.nativeEvent.preventDefault();
     if (!isRightClickCrisp3D(e.nativeEvent.clientX, e.nativeEvent.clientY)) return;
     markMeshContextHandled3D();
     onSelectWall(wall.id);
-    useUiStore.getState().openContextMenu({
+    ui.openContextMenu({
       x: e.nativeEvent.clientX,
       y: e.nativeEvent.clientY,
       target: { kind: 'wall', id: wall.id },
@@ -888,30 +914,81 @@ export const WallMesh3D = memo(function WallMesh3D({
       position={transform.position}
       rotation={[0, transform.rotationY, 0]}
     >
-      {/* Extruded wall mesh with clean opening cutouts */}
+      {/* Extruded wall mesh with clean opening cutouts (multi-material per face when finishSideA/B set) */}
       {(!xrayEnabled || effectiveOpacity > 0.01 || xrayWireframe) && (
         <mesh
+          key={useSplitMaterials ? 'split' : 'single'}
           geometry={geometry}
           castShadow={!isTransparent}
           receiveShadow={!isTransparent}
           onClick={handleWallClick}
           onContextMenu={handleWallContextMenu}
         >
-          <meshStandardMaterial
-            color={pbr.color}
-            map={pbr.map}
-            roughnessMap={pbr.roughnessMap}
-            bumpMap={pbr.bumpMap}
-            bumpScale={pbr.bumpScale}
-            roughness={pbr.roughness}
-            metalness={pbr.metalness}
-            envMapIntensity={pbr.envMapIntensity}
-            transparent={isTransparent}
-            opacity={xrayWireframe && effectiveOpacity < 0.15 ? 0.35 : effectiveOpacity}
-            depthWrite={!isTransparent}
-            wireframe={xrayEnabled && xrayWireframe}
-            side={isTransparent ? THREE.DoubleSide : THREE.FrontSide}
-          />
+          {useSplitMaterials && pbrSideA && pbrSideB ? (
+            <>
+              <meshStandardMaterial
+                attach="material-0"
+                color={pbr.color}
+                map={pbr.map}
+                roughnessMap={pbr.roughnessMap}
+                bumpMap={pbr.bumpMap}
+                bumpScale={pbr.bumpScale}
+                roughness={pbr.roughness}
+                metalness={pbr.metalness}
+                envMapIntensity={pbr.envMapIntensity}
+                transparent={isTransparent}
+                opacity={effectiveOpacity}
+                depthWrite={!isTransparent}
+                side={isTransparent ? THREE.DoubleSide : THREE.FrontSide}
+              />
+              <meshStandardMaterial
+                attach="material-1"
+                color={pbrSideA.color}
+                map={pbrSideA.map}
+                roughnessMap={pbrSideA.roughnessMap}
+                bumpMap={pbrSideA.bumpMap}
+                bumpScale={pbrSideA.bumpScale}
+                roughness={pbrSideA.roughness}
+                metalness={pbrSideA.metalness}
+                envMapIntensity={pbrSideA.envMapIntensity}
+                transparent={isTransparent}
+                opacity={effectiveOpacity}
+                depthWrite={!isTransparent}
+                side={isTransparent ? THREE.DoubleSide : THREE.FrontSide}
+              />
+              <meshStandardMaterial
+                attach="material-2"
+                color={pbrSideB.color}
+                map={pbrSideB.map}
+                roughnessMap={pbrSideB.roughnessMap}
+                bumpMap={pbrSideB.bumpMap}
+                bumpScale={pbrSideB.bumpScale}
+                roughness={pbrSideB.roughness}
+                metalness={pbrSideB.metalness}
+                envMapIntensity={pbrSideB.envMapIntensity}
+                transparent={isTransparent}
+                opacity={effectiveOpacity}
+                depthWrite={!isTransparent}
+                side={isTransparent ? THREE.DoubleSide : THREE.FrontSide}
+              />
+            </>
+          ) : (
+            <meshStandardMaterial
+              color={pbr.color}
+              map={pbr.map}
+              roughnessMap={pbr.roughnessMap}
+              bumpMap={pbr.bumpMap}
+              bumpScale={pbr.bumpScale}
+              roughness={pbr.roughness}
+              metalness={pbr.metalness}
+              envMapIntensity={pbr.envMapIntensity}
+              transparent={isTransparent}
+              opacity={xrayWireframe && effectiveOpacity < 0.15 ? 0.35 : effectiveOpacity}
+              depthWrite={!isTransparent}
+              wireframe={xrayEnabled && xrayWireframe}
+              side={isTransparent ? THREE.DoubleSide : THREE.FrontSide}
+            />
+          )}
         </mesh>
       )}
 

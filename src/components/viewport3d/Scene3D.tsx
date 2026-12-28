@@ -71,7 +71,12 @@ import {
   computeSunAtmosphere,
 } from '@/components/viewport3d/RealisticLighting';
 import type { SunAtmosphereState } from '@/components/viewport3d/RealisticLighting';
-import type { FloorLevel, Opening, Point2D, Room } from '@/types/project';
+import type { FloorLevel, Opening, Point2D, Room, SavedView3D } from '@/types/project';
+import {
+  SavedViewsPopover,
+  type CameraBridgeApi,
+} from '@/components/viewport3d/SavedViewsPopover';
+import { PresentationHud } from '@/components/viewport3d/PresentationHud';
 import type { RenderQuality3D, RenderStyle3D, RoofMode3D } from '@/types/tools';
 
 const NOOP_RAYCAST = () => {};
@@ -165,6 +170,131 @@ function SnapshotController3D({
       captureRef.current = null;
     };
   }, [gl, scene, camera, size.width, size.height, invalidate, captureRef, composerRef, renderQuality]);
+
+  return null;
+}
+
+/**
+ * Exposes `getCurrentView` and `applyView` (instant or ~500 ms cubic-eased transition)
+ * while strictly respecting `frameloop="demand"` (stops invalidating on completion or user input).
+ */
+function CameraBridge3D({
+  cameraBridgeRef,
+  controlsRef,
+  savedTargetRef,
+}: {
+  cameraBridgeRef: MutableRefObject<CameraBridgeApi | null>;
+  controlsRef: RefObject<ComponentRef<typeof OrbitControls>>;
+  savedTargetRef: MutableRefObject<THREE.Vector3 | null>;
+}) {
+  const { camera, invalidate, gl } = useThree();
+  const animRafRef = useRef<number | null>(null);
+
+  const cancelTransition = useCallback(() => {
+    if (animRafRef.current !== null) {
+      window.cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+  }, []);
+
+  // Cancel any in-flight camera fly-to the instant the user touches mouse or wheel
+  useEffect(() => {
+    const dom = gl.domElement;
+    const onUserInput = () => cancelTransition();
+    dom.addEventListener('pointerdown', onUserInput, { passive: true });
+    dom.addEventListener('wheel', onUserInput, { passive: true });
+    return () => {
+      dom.removeEventListener('pointerdown', onUserInput);
+      dom.removeEventListener('wheel', onUserInput);
+      cancelTransition();
+    };
+  }, [gl, cancelTransition]);
+
+  useEffect(() => {
+    cameraBridgeRef.current = {
+      getCurrentView: () => {
+        const tgt = controlsRef.current?.target ?? savedTargetRef.current ?? new THREE.Vector3();
+        const fov =
+          camera instanceof THREE.PerspectiveCamera ? Math.round(camera.fov * 10) / 10 : 42;
+        return {
+          position: [
+            Math.round(camera.position.x * 1000) / 1000,
+            Math.round(camera.position.y * 1000) / 1000,
+            Math.round(camera.position.z * 1000) / 1000,
+          ],
+          target: [
+            Math.round(tgt.x * 1000) / 1000,
+            Math.round(tgt.y * 1000) / 1000,
+            Math.round(tgt.z * 1000) / 1000,
+          ],
+          fov,
+        };
+      },
+      applyView: (view, options) => {
+        cancelTransition();
+        const endPos = new THREE.Vector3(...view.position);
+        const endTarget = new THREE.Vector3(...view.target);
+        const endFov = view.fov;
+
+        const applyDirect = (pos: THREE.Vector3, tgt: THREE.Vector3, fov?: number) => {
+          camera.position.copy(pos);
+          if (fov !== undefined && camera instanceof THREE.PerspectiveCamera) {
+            camera.fov = fov;
+            camera.updateProjectionMatrix();
+          }
+          if (controlsRef.current) {
+            controlsRef.current.target.copy(tgt);
+            controlsRef.current.update();
+            savedTargetRef.current = controlsRef.current.target.clone();
+          } else {
+            camera.lookAt(tgt);
+            savedTargetRef.current = tgt.clone();
+          }
+          invalidate();
+        };
+
+        if (options?.instant) {
+          applyDirect(endPos, endTarget, endFov);
+          return;
+        }
+
+        const startPos = camera.position.clone();
+        const startTarget = (
+          controlsRef.current?.target ??
+          savedTargetRef.current ??
+          new THREE.Vector3()
+        ).clone();
+        const startFov = camera instanceof THREE.PerspectiveCamera ? camera.fov : 42;
+        const durationMs = 500;
+        const t0 = performance.now();
+        const tmpPos = new THREE.Vector3();
+        const tmpTgt = new THREE.Vector3();
+
+        const tick = (now: number) => {
+          const raw = Math.min(1, (now - t0) / durationMs);
+          const ease = 1 - (1 - raw) ** 3; // cubic ease-out
+          tmpPos.lerpVectors(startPos, endPos, ease);
+          tmpTgt.lerpVectors(startTarget, endTarget, ease);
+          const nextFov =
+            endFov !== undefined ? startFov + (endFov - startFov) * ease : undefined;
+          applyDirect(tmpPos, tmpTgt, nextFov);
+
+          if (raw < 1) {
+            animRafRef.current = window.requestAnimationFrame(tick);
+          } else {
+            animRafRef.current = null;
+          }
+        };
+        animRafRef.current = window.requestAnimationFrame(tick);
+      },
+      cancelTransition,
+    };
+
+    return () => {
+      cancelTransition();
+      cameraBridgeRef.current = null;
+    };
+  }, [camera, controlsRef, savedTargetRef, invalidate, cameraBridgeRef, cancelTransition]);
 
   return null;
 }
@@ -749,11 +879,13 @@ function ArchitecturalSceneContent({
   onWalkLockChange,
   onWalkElevationChange,
   captureRef,
+  cameraBridgeRef,
   isTakingSnapshotRef,
 }: {
   onWalkLockChange: (locked: boolean) => void;
   onWalkElevationChange: (footZCm: number) => void;
   captureRef: MutableRefObject<(() => string | null) | null>;
+  cameraBridgeRef: MutableRefObject<CameraBridgeApi | null>;
   isTakingSnapshotRef: MutableRefObject<boolean>;
 }) {
   const orbitRef = useRef<ComponentRef<typeof OrbitControls>>(null);
@@ -871,6 +1003,11 @@ function ArchitecturalSceneContent({
         captureRef={captureRef}
         composerRef={composerRef}
         renderQuality={renderQuality3D}
+      />
+      <CameraBridge3D
+        cameraBridgeRef={cameraBridgeRef}
+        controlsRef={orbitRef}
+        savedTargetRef={savedTargetRef}
       />
 
       {isRealistic ? (
@@ -1109,6 +1246,9 @@ export function Scene3D() {
   );
   const notify = useUiStore((s) => s.notify);
   const walkMode3D = useUiStore((s) => s.walkMode3D);
+  const presentationMode = useUiStore((s) => s.presentationMode);
+  const setActiveFloorId = useUiStore((s) => s.setActiveFloorId);
+  const setActiveSavedViewId = useUiStore((s) => s.setActiveSavedViewId);
   const enterWalkMode3D = useUiStore((s) => s.enterWalkMode3D);
   const exitWalkMode3D = useUiStore((s) => s.exitWalkMode3D);
   const hoveredDoorId = useUiStore((s) => s.hoveredDoorId);
@@ -1128,7 +1268,49 @@ export function Scene3D() {
   }, [floors, hoveredDoorId]);
 
   const captureRef = useRef<(() => string | null) | null>(null);
+  const cameraBridgeRef = useRef<CameraBridgeApi | null>(null);
   const isTakingSnapshotRef = useRef(false);
+
+  const handleApplySavedView = useCallback(
+    (view: SavedView3D, options?: { instant?: boolean }) => {
+      if (view.floorId === 'all') {
+        setShowAllFloors3D(true);
+      } else if (view.floorId) {
+        const exists = floors.some((f) => f.id === view.floorId);
+        if (exists) {
+          setShowAllFloors3D(false);
+          setActiveFloorId(view.floorId);
+        }
+      }
+      if (view.renderQuality) {
+        setRenderQuality(view.renderQuality);
+      }
+      if (typeof view.timeOfDay === 'number') {
+        setRenderSunTimeHours(view.timeOfDay);
+      }
+      if (typeof view.lightsOn === 'boolean') {
+        setRenderIndoorLights(view.lightsOn);
+      }
+      setActiveSavedViewId(view.id);
+      cameraBridgeRef.current?.applyView(
+        {
+          position: view.position,
+          target: view.target,
+          fov: view.fov,
+        },
+        options,
+      );
+    },
+    [
+      floors,
+      setShowAllFloors3D,
+      setActiveFloorId,
+      setRenderQuality,
+      setRenderSunTimeHours,
+      setRenderIndoorLights,
+      setActiveSavedViewId,
+    ],
+  );
   const [walkLocked, setWalkLocked] = useState(false);
   const [walkFootZCm, setWalkFootZCm] = useState(0);
 
@@ -1241,7 +1423,48 @@ export function Scene3D() {
         });
       }}
     >
-      {walkMode3D ? (
+      {presentationMode ? (
+        <>
+          <PresentationHud onApplySavedView={handleApplySavedView} />
+
+          {/* Keep sight dot & interactive door prompt active when client walks inside Presentation Mode */}
+          {walkMode3D && walkLocked && (
+            <div
+              className={`pointer-events-none absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-150 ${
+                hoveredDoorId
+                  ? 'h-2.5 w-2.5 border-white bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)] ring-2 ring-sky-400/50'
+                  : 'h-1.5 w-1.5 border-white bg-ink-primary/80 shadow-sm'
+              }`}
+            />
+          )}
+          {walkMode3D && hoveredDoorId && (
+            <div className="absolute bottom-20 left-1/2 z-30 -translate-x-1/2">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleWalkDoor(hoveredDoorId);
+                }}
+                className="flex items-center gap-2 rounded-full border border-sky-400/85 bg-ink-primary/92 px-3.5 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-[2px] transition-colors hover:bg-sky-700"
+              >
+                <kbd className="rounded-sm border border-white/30 bg-white/15 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-sky-200">
+                  E
+                </kbd>
+                {hoveredDoorOpen ? (
+                  <DoorClosed className="h-3.5 w-3.5 text-sky-300" />
+                ) : (
+                  <DoorOpen className="h-3.5 w-3.5 text-sky-300" />
+                )}
+                <span>
+                  {hoveredDoorOpen ? 'Chiudi' : 'Apri'} {hoveredDoorLabel}
+                </span>
+              </button>
+            </div>
+          )}
+        </>
+      ) : walkMode3D ? (
         <>
           {/* Minimal First-Person Exit, Quality & Snapshot Controls */}
           <div
@@ -1486,6 +1709,13 @@ export function Scene3D() {
               </button>
             </>
           )}
+
+          {/* Saved 3D Views & Batch HD Snapshot Popover */}
+          <SavedViewsPopover
+            cameraBridgeRef={cameraBridgeRef}
+            captureRef={captureRef}
+            onApplySavedView={handleApplySavedView}
+          />
 
           {/* HD PNG Snapshot Button */}
           <button
@@ -1755,13 +1985,13 @@ export function Scene3D() {
         </div>
       )}
 
-      {!walkMode3D && totalWalls === 0 && totalRooms === 0 && (
+      {!walkMode3D && !presentationMode && totalWalls === 0 && totalRooms === 0 && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-sm border border-canvas-border bg-canvas-surface/90 px-3 py-1.5 text-[11px] text-ink-secondary">
           Disegna muri o stanze nella vista <span className="font-mono font-semibold text-ink-primary">2D</span> o <span className="font-mono font-semibold text-ink-primary">Split</span> per vederli estrusi in tempo reale.
         </div>
       )}
 
-      {!walkMode3D && (
+      {!walkMode3D && !presentationMode && (
         <div className="pointer-events-none absolute bottom-3 right-3 z-20 rounded-sm border border-canvas-border bg-canvas-surface/85 px-2.5 py-1 font-mono text-[10px] text-ink-secondary">
           Tasto SX: Orbita · Tasto DX: Pan · Rotella: Zoom
         </div>
@@ -1779,13 +2009,15 @@ export function Scene3D() {
         }}
         camera={{ fov: 42, near: 0.05, far: 250, position: [14, 11, 14] }}
         onPointerMissed={() => {
-          if (!useUiStore.getState().walkMode3D) setSelection(null);
+          const ui = useUiStore.getState();
+          if (!ui.walkMode3D && !ui.presentationMode) setSelection(null);
         }}
       >
         <ArchitecturalSceneContent
           onWalkLockChange={handleWalkLockChange}
           onWalkElevationChange={handleWalkElevationChange}
           captureRef={captureRef}
+          cameraBridgeRef={cameraBridgeRef}
           isTakingSnapshotRef={isTakingSnapshotRef}
         />
       </Canvas>

@@ -14,6 +14,7 @@ import { CompliancePanel } from '@/components/modules/CompliancePanel';
 import { BomPanel } from '@/components/modules/BomPanel';
 import { PriceListPanel } from '@/components/modules/PriceListPanel';
 import { WallElevationModal } from '@/components/modules/WallElevationModal';
+import { VariantCompareModal } from '@/components/modules/VariantCompareModal';
 import {
   hasSavedV2Project,
   loadDefaultHouseProject,
@@ -56,6 +57,7 @@ const TOOL_SHORTCUTS: Record<string, EditorTool> = {
 export function App() {
   const activeTab = useUiStore((s) => s.activeTab);
   const viewMode = useUiStore((s) => s.viewMode);
+  const presentationMode = useUiStore((s) => s.presentationMode);
   const notify = useUiStore((s) => s.notify);
 
   // Seed IndexedDB with the bundled welcome demo & smart auto-load
@@ -134,6 +136,15 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
       if (ui.walkMode3D) return;
+
+      // Read-only Presentation Mode: block ALL editing hotkeys; Esc exits cleanly
+      if (ui.presentationMode) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          ui.exitPresentationMode();
+        }
+        return;
+      }
 
       // Escape always works to close overlays/modals (NumericInput stops propagation when canceling edits)
       if (e.key === 'Escape') {
@@ -298,6 +309,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  if (presentationMode) {
+    return (
+      <div className="relative h-screen w-screen overflow-hidden bg-canvas-bg text-ink-primary">
+        <Scene3D />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas-bg text-ink-primary">
       <TopBar />
@@ -373,6 +392,7 @@ export function App() {
       <ShortcutsModal />
       <AutoMepModal />
       <WallElevationModal />
+      <VariantCompareModal />
       <UpdateBanner />
     </div>
   );

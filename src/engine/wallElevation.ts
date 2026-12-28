@@ -163,6 +163,33 @@ export function assignHorizontalDimensionLanes(
 }
 
 /**
+ * Resolves the human-readable adjacent room names (or "Esterno") for Lato A (+nA)
+ * and Lato B (-nA) of a wall, shared identically by Wall Elevation 2D and Wall Finishes UI.
+ */
+export function getWallFaceRoomNames(
+  wall: Wall,
+  floor: FloorLevel,
+): { sideAName: string; sideBName: string } {
+  const theta = wallAngleRad(wall);
+  const nAx = -Math.sin(theta);
+  const nAy = Math.cos(theta);
+  const mid = wallMidpoint(wall);
+  const roomProbeDist = wall.thickness / 2 + 28;
+  const roomA = findRoomAtPoint(
+    { x: mid.x + nAx * roomProbeDist, y: mid.y + nAy * roomProbeDist },
+    floor.rooms,
+  );
+  const roomB = findRoomAtPoint(
+    { x: mid.x - nAx * roomProbeDist, y: mid.y - nAy * roomProbeDist },
+    floor.rooms,
+  );
+  return {
+    sideAName: roomA?.name ?? (wall.type === 'load_bearing' ? 'Esterno' : 'Lato A'),
+    sideBName: roomB?.name ?? (wall.type === 'load_bearing' ? 'Esterno' : 'Lato B'),
+  };
+}
+
+/**
  * Pure geometric builder for a dimensioned 2D front elevation of a single wall.
  *
  * Face conventions (matching KANTIER 2D/3D and `elevationExport.ts`):
@@ -195,18 +222,7 @@ export function buildWallElevation(
   const activeNx = side === 'A' ? nAx : -nAx;
   const activeNy = side === 'A' ? nAy : -nAy;
 
-  const mid = wallMidpoint(wall);
-  const roomProbeDist = thicknessCm / 2 + 28;
-  const roomA = findRoomAtPoint(
-    { x: mid.x + nAx * roomProbeDist, y: mid.y + nAy * roomProbeDist },
-    floor.rooms,
-  );
-  const roomB = findRoomAtPoint(
-    { x: mid.x - nAx * roomProbeDist, y: mid.y - nAy * roomProbeDist },
-    floor.rooms,
-  );
-  const sideAName = roomA?.name ?? (wall.type === 'load_bearing' ? 'Esterno' : 'Lato A');
-  const sideBName = roomB?.name ?? (wall.type === 'load_bearing' ? 'Esterno' : 'Lato B');
+  const { sideAName, sideBName } = getWallFaceRoomNames(wall, floor);
   const activeSideName = side === 'A' ? sideAName : sideBName;
 
   const mapU = (uCm: number) => (side === 'A' ? uCm : lengthCm - uCm);

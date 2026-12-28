@@ -58,7 +58,7 @@ export async function saveCsvFile(csvContent: string, defaultName: string): Prom
   );
 }
 
-function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+export function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   const base64 = dataUrl.split(',')[1] ?? '';
   const binary = window.atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -66,6 +66,41 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+export async function saveBinaryFile(
+  bytes: Uint8Array,
+  defaultName: string,
+  filterLabel: string,
+  extensions: string[],
+  mimeType = 'application/octet-stream',
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const [{ save }, { writeFile }] = await Promise.all([
+      import('@tauri-apps/plugin-dialog'),
+      import('@tauri-apps/plugin-fs'),
+    ]);
+    const path = await save({
+      defaultPath: defaultName,
+      filters: [{ name: filterLabel, extensions }],
+    });
+    if (!path) return false;
+    await writeFile(path, bytes);
+    return true;
+  }
+
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = defaultName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return true;
 }
 
 export async function savePngDataUrl(dataUrl: string, defaultName: string): Promise<boolean> {

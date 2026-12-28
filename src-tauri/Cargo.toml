@@ -1,6 +1,6 @@
 [package]
 name = "kantier"
-version = "0.7.0"
+version = "0.8.0"
 description = "KANTIER — Applicazione desktop mini-BIM per pianificazione grezzo, impianti e arredo"
 authors = ["KANTIER"]
 edition = "2021"

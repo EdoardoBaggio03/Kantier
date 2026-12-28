@@ -74,7 +74,19 @@ export interface UiStore {
   showOpeningCodes: boolean;
   focusTargetRequest: { floorId?: string; target: SelectionTarget; seq: number } | null;
   wallElevationTarget: { floorId: string; wallId: string; side?: 'A' | 'B' } | null;
-  bomSubTab: 'bom' | 'openings';
+  bomSubTab: 'bom' | 'openings' | 'shopping';
+  variantCompareOpen: boolean;
+
+  // Read-only Client Presentation Mode (strictly session-only, never persisted)
+  presentationMode: boolean;
+  activeSavedViewId: string | null;
+  prePresentationSnapshot: {
+    viewMode: ViewMode;
+    activeTab: AppModuleTab;
+    showFloorplan3D: boolean;
+    showMepLabels3D: boolean;
+    xrayEnabled: boolean;
+  } | null;
 
   // Placement rotation, clipboard, context menu & inspector focus
   placementRotation: number;
@@ -153,7 +165,11 @@ export interface UiStore {
   requestFocusTarget: (target: SelectionTarget, floorId?: string) => void;
   openWallElevation: (floorId: string, wallId: string, side?: 'A' | 'B') => void;
   closeWallElevation: () => void;
-  setBomSubTab: (tab: 'bom' | 'openings') => void;
+  setBomSubTab: (tab: 'bom' | 'openings' | 'shopping') => void;
+  setVariantCompareOpen: (open: boolean) => void;
+  enterPresentationMode: () => void;
+  exitPresentationMode: () => void;
+  setActiveSavedViewId: (id: string | null) => void;
 
   setPlacementRotation: (deg: number) => void;
   rotatePlacement: (deltaDeg: number) => void;
@@ -303,6 +319,10 @@ export const useUiStore = create<UiStore>((set) => ({
   focusTargetRequest: null,
   wallElevationTarget: null,
   bomSubTab: 'bom',
+  variantCompareOpen: false,
+  presentationMode: false,
+  activeSavedViewId: null,
+  prePresentationSnapshot: null,
 
   placementRotation: 0,
   isDraggingFurniture2D: false,
@@ -381,7 +401,8 @@ export const useUiStore = create<UiStore>((set) => ({
   setActiveTab: (activeTab) => set({ activeTab, contextMenu: null }),
   setActiveFloorId: (activeFloorId) =>
     set({ activeFloorId, selection: null, contextMenu: null }),
-  setSelection: (selection) => set({ selection }),
+  setSelection: (selection) =>
+    set((state) => (state.presentationMode && selection !== null ? state : { selection })),
 
   updateSnap: (patch) =>
     set((state) => ({
@@ -449,6 +470,59 @@ export const useUiStore = create<UiStore>((set) => ({
     set({ wallElevationTarget: { floorId, wallId, side }, contextMenu: null }),
   closeWallElevation: () => set({ wallElevationTarget: null }),
   setBomSubTab: (bomSubTab) => set({ bomSubTab }),
+  setVariantCompareOpen: (variantCompareOpen) => set({ variantCompareOpen }),
+  enterPresentationMode: () =>
+    set((state) => {
+      if (state.presentationMode) return {};
+      return {
+        presentationMode: true,
+        prePresentationSnapshot: {
+          viewMode: state.viewMode,
+          activeTab: state.activeTab,
+          showFloorplan3D: state.showFloorplan3D,
+          showMepLabels3D: state.showMepLabels3D,
+          xrayEnabled: state.xrayEnabled,
+        },
+        viewMode: '3d',
+        activeTab: 'project',
+        activeTool: 'select',
+        selection: null,
+        contextMenu: null,
+        wallElevationTarget: null,
+        variantCompareOpen: false,
+        shortcutsModalOpen: false,
+        autoMepModalOpen: false,
+        showFloorplan3D: false,
+        showMepLabels3D: false,
+        xrayEnabled: false,
+      };
+    }),
+  exitPresentationMode: () => {
+    try {
+      if (typeof document !== 'undefined' && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      // Ignore fullscreen exit errors in restricted webviews
+    }
+    set((state) => {
+      if (!state.presentationMode) return {};
+      const snap = state.prePresentationSnapshot;
+      return {
+        presentationMode: false,
+        walkMode3D: false,
+        viewMode: snap?.viewMode ?? 'split',
+        activeTab: snap?.activeTab ?? 'project',
+        showFloorplan3D: snap?.showFloorplan3D ?? state.showFloorplan3D,
+        showMepLabels3D: snap?.showMepLabels3D ?? state.showMepLabels3D,
+        xrayEnabled: snap?.xrayEnabled ?? state.xrayEnabled,
+        prePresentationSnapshot: null,
+        openDoorIds: {},
+        hoveredDoorId: null,
+      };
+    });
+  },
+  setActiveSavedViewId: (activeSavedViewId) => set({ activeSavedViewId }),
 
   setPlacementRotation: (deg) =>
     set({ placementRotation: ((Math.round(deg) % 360) + 360) % 360 }),
@@ -458,7 +532,8 @@ export const useUiStore = create<UiStore>((set) => ({
     })),
   setDraggingFurniture2D: (isDraggingFurniture2D) => set({ isDraggingFurniture2D }),
   setClipboard: (clipboard) => set({ clipboard }),
-  openContextMenu: (contextMenu) => set({ contextMenu }),
+  openContextMenu: (contextMenu) =>
+    set((state) => (state.presentationMode ? state : { contextMenu })),
   closeContextMenu: () =>
     set((state) => (state.contextMenu === null ? state : { contextMenu: null })),
   triggerInspectorFocus: () =>

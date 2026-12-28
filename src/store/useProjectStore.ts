@@ -13,6 +13,7 @@ import type {
   Point2D,
   PriceListItem,
   Room,
+  SavedView3D,
   SiteNote,
   UnitMode,
   Wall,
@@ -182,6 +183,14 @@ export interface ProjectStore {
   ) => void;
   deleteSiteNote: (id: string) => void;
   toggleSiteNoteStatus: (id: string) => void;
+
+  // Saved 3D Views (atomic single-undo actions)
+  addSavedView: (view: Omit<SavedView3D, 'id' | 'createdAt'>) => string;
+  updateSavedView: (
+    id: string,
+    patch: Partial<Omit<SavedView3D, 'id' | 'createdAt'>>,
+  ) => void;
+  deleteSavedView: (id: string) => void;
 }
 
 export const useProjectStore = create<ProjectStore>()(
@@ -807,6 +816,46 @@ export const useProjectStore = create<ProjectStore>()(
                     }
                   : n,
               ),
+            }),
+          };
+        }),
+
+      addSavedView: (view) => {
+        const id = createId('view3d');
+        const created: SavedView3D = {
+          ...view,
+          id,
+          createdAt: new Date().toISOString(),
+        };
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            savedViews: [...(state.project.savedViews ?? []), created],
+          }),
+        }));
+        return id;
+      },
+
+      updateSavedView: (id, patch) =>
+        set((state) => {
+          const existing = state.project.savedViews ?? [];
+          if (!existing.some((v) => v.id === id)) return state;
+          return {
+            project: touch({
+              ...state.project,
+              savedViews: existing.map((v) => (v.id === id ? { ...v, ...patch } : v)),
+            }),
+          };
+        }),
+
+      deleteSavedView: (id) =>
+        set((state) => {
+          const existing = state.project.savedViews ?? [];
+          if (!existing.some((v) => v.id === id)) return state;
+          return {
+            project: touch({
+              ...state.project,
+              savedViews: existing.filter((v) => v.id !== id),
             }),
           };
         }),

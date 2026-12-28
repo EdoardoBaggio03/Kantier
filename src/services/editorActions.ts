@@ -41,12 +41,14 @@ export function flushNudgeUndoGroup(): void {
 }
 
 export function undoProject(): void {
+  if (useUiStore.getState().presentationMode) return;
   flushNudgeUndoGroup();
   useProjectStore.temporal.getState().undo();
   useUiStore.getState().triggerInvalidate3D();
 }
 
 export function redoProject(): void {
+  if (useUiStore.getState().presentationMode) return;
   flushNudgeUndoGroup();
   useProjectStore.temporal.getState().redo();
   useUiStore.getState().triggerInvalidate3D();
@@ -59,6 +61,7 @@ function stripFurnitureId(item: FurnitureItem): Omit<FurnitureItem, 'id'> {
     dimensions: { ...rest.dimensions },
     position: { ...rest.position },
     rotation: { ...rest.rotation },
+    ...(rest.shopping ? { shopping: { ...rest.shopping } } : {}),
   };
 }
 
@@ -87,6 +90,7 @@ function stripWallId(wall: Wall): Omit<Wall, 'id'> {
 
 export function copySelection(silent = false): boolean {
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
   const sel = ui.selection;
   if (!sel) return false;
 
@@ -139,8 +143,9 @@ export function copySelection(silent = false): boolean {
 }
 
 export function deleteSelection(): boolean {
-  flushNudgeUndoGroup();
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
+  flushNudgeUndoGroup();
   const sel = ui.selection;
   if (!sel) return false;
 
@@ -179,8 +184,9 @@ export function deleteSelection(): boolean {
 }
 
 export function cutSelection(): boolean {
-  flushNudgeUndoGroup();
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
+  flushNudgeUndoGroup();
   const sel = ui.selection;
   if (!sel) return false;
 
@@ -198,8 +204,9 @@ function round1(n: number): number {
 }
 
 export function pasteFromClipboard(worldTarget?: Point2D | null): boolean {
-  flushNudgeUndoGroup();
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
+  flushNudgeUndoGroup();
   const clip = ui.clipboard;
   if (!clip) return false;
 
@@ -298,8 +305,9 @@ export function pasteFromClipboard(worldTarget?: Point2D | null): boolean {
 }
 
 export function duplicateSelection(): boolean {
-  flushNudgeUndoGroup();
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
+  flushNudgeUndoGroup();
   const sel = ui.selection;
   if (!sel) return false;
 
@@ -386,8 +394,9 @@ export function duplicateSelection(): boolean {
 }
 
 export function rotateSelectedFurniture(deltaDeg: number): boolean {
-  flushNudgeUndoGroup();
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
+  flushNudgeUndoGroup();
   if (ui.selection?.kind !== 'furniture') return false;
 
   const ps = useProjectStore.getState();
@@ -411,6 +420,7 @@ export function rotateSelectedFurniture(deltaDeg: number): boolean {
  */
 export function nudgeSelection(dxCm: number, dyCm: number): boolean {
   const ui = useUiStore.getState();
+  if (ui.presentationMode) return false;
   const sel = ui.selection;
   if (!sel) return false;
 

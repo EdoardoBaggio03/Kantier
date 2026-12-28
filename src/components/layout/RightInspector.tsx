@@ -45,6 +45,8 @@ import {
 } from '@/engine/furnitureMepPresets';
 import { FurnitureCatalogBrowser } from '@/components/ui/FurnitureCatalogBrowser';
 import { SiteNoteInspector } from '@/components/layout/SiteNoteInspector';
+import { WallFinishInspector } from '@/components/layout/WallFinishInspector';
+import { FurnitureShoppingInspector } from '@/components/layout/FurnitureShoppingInspector';
 import { NumericInput } from '@/components/ui/NumericInput';
 import {
   FLOOR_MATERIAL_OPTIONS,
@@ -846,6 +848,8 @@ export function RightInspector() {
                 </span>
               </div>
             </div>
+
+            <WallFinishInspector wall={selectedWall} floor={activeFloor} />
 
             <button
               type="button"
@@ -1712,6 +1716,9 @@ export function RightInspector() {
                 onClick={() => {
                   const id = addFurniture({
                     ...selectedFurniture,
+                    ...(selectedFurniture.shopping
+                      ? { shopping: { ...selectedFurniture.shopping } }
+                      : {}),
                     position: {
                       x: selectedFurniture.position.x + 25,
                       y: selectedFurniture.position.y + 25,
@@ -1749,6 +1756,12 @@ export function RightInspector() {
                 className="h-6 w-12 cursor-pointer rounded-sm border border-canvas-border bg-canvas-surface"
               />
             </label>
+
+            <FurnitureShoppingInspector
+              key={selectedFurniture.id}
+              item={selectedFurniture}
+              floorId={activeFloor.id}
+            />
 
             {/* Custom Local .glb 3D Model Override (IndexedDB-only, never inside .kantier.json) */}
             <div className="space-y-2 rounded-sm border border-canvas-border bg-canvas-bg/70 p-2">

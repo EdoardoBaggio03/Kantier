@@ -64,6 +64,27 @@ export type FinishMaterial =
   | 'outdoor_stone'
   | 'ceramic_white';
 
+export type WallFinishPreset =
+  | 'default'
+  | 'plaster_white'
+  | 'plaster_warm'
+  | 'plaster_sand'
+  | 'plaster_sage'
+  | 'plaster_terracotta'
+  | 'plaster_charcoal'
+  | 'limewash_beige'
+  | 'wood_slats_oak'
+  | 'wood_slats_walnut'
+  | 'boiserie_cream'
+  | 'wallpaper_linen'
+  | 'microcement_grey';
+
+export interface WallFaceFinish {
+  preset: WallFinishPreset;
+  /** Optional custom hex color tint override (e.g. '#D8C7B4') */
+  color?: string;
+}
+
 export interface Wall {
   id: string;
   start: Point2D;
@@ -74,6 +95,10 @@ export interface Wall {
   height: number;
   type: WallType;
   material?: FinishMaterial;
+  /** Optional per-face interior/exterior finish for Lato A (+nA) */
+  finishSideA?: WallFaceFinish;
+  /** Optional per-face interior/exterior finish for Lato B (-nA) */
+  finishSideB?: WallFaceFinish;
 }
 
 export type OpeningType = 'door' | 'window' | 'french_door';
@@ -214,6 +239,19 @@ export type FurnitureCategory =
   | 'appliance'
   | 'custom';
 
+export type ShoppingStatus = 'proposed' | 'approved' | 'ordered' | 'delivered';
+
+export interface FurnitureShoppingInfo {
+  brand?: string;
+  model?: string;
+  supplier?: string;
+  url?: string;
+  /** Unit price in EUR (kept strictly separate from construction BOM totals) */
+  unitPrice?: number;
+  status?: ShoppingStatus;
+  notes?: string;
+}
+
 export interface FurnitureItem {
   id: string;
   name: string;
@@ -237,6 +275,8 @@ export interface FurnitureItem {
   customModelRotationY?: number;
   /** Fine uniform scale multiplier (0.5 - 1.5, default 1) */
   customModelScale?: number;
+  /** Optional client shopping card (brand, model, supplier, price, status) */
+  shopping?: FurnitureShoppingInfo;
 }
 
 export type PriceUnit = 'm' | 'pz' | 'mq';
@@ -360,6 +400,19 @@ export interface SiteNote {
   updatedAt: string;
 }
 
+export interface SavedView3D {
+  id: string;
+  name: string;
+  position: [number, number, number];
+  target: [number, number, number];
+  fov?: number;
+  floorId?: string | 'all';
+  renderQuality?: 'simple' | 'realistic';
+  timeOfDay?: number;
+  lightsOn?: boolean;
+  createdAt: string;
+}
+
 export interface KantierProject {
   meta: ProjectMeta;
   layers: LayerMap;
@@ -367,6 +420,8 @@ export interface KantierProject {
   priceList: PriceListItem[];
   /** Optional site inspection pins/notes (photos stored only locally in IndexedDB) */
   siteNotes?: SiteNote[];
+  /** Optional saved 3D camera viewpoints for quick navigation, batch HD snapshots & client presentations */
+  savedViews?: SavedView3D[];
 }
 
 /** Legacy v1 single-floor shape retained solely for automatic load migration */

@@ -20,6 +20,8 @@ import {
   Plus,
   Lock,
   Check,
+  Presentation,
+  GitCompareArrows,
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
@@ -80,6 +82,8 @@ export function TopBar() {
   const setXrayEnabled = useUiStore((s) => s.setXrayEnabled);
   const setShortcutsModalOpen = useUiStore((s) => s.setShortcutsModalOpen);
   const setAutoMepModalOpen = useUiStore((s) => s.setAutoMepModalOpen);
+  const setVariantCompareOpen = useUiStore((s) => s.setVariantCompareOpen);
+  const enterPresentationMode = useUiStore((s) => s.enterPresentationMode);
   const configurations = useUiStore((s) => s.configurations);
   const setConfigurations = useUiStore((s) => s.setConfigurations);
   const activeConfigId = useUiStore((s) => s.activeConfigId);
@@ -445,6 +449,17 @@ export function TopBar() {
                     <span>Salva come nuova configurazione...</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfigMenuOpen(false);
+                    setVariantCompareOpen(true);
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-surface px-2.5 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors"
+                >
+                  <GitCompareArrows className="h-3.5 w-3.5" />
+                  <span>Confronta A/B…</span>
+                </button>
               </div>
             </div>
           )}
@@ -570,6 +585,18 @@ export function TopBar() {
         )}
 
         {activeTab === 'project' && <SiteNotesPopover />}
+
+        {activeTab === 'project' && (
+          <button
+            type="button"
+            onClick={enterPresentationMode}
+            title="Modalità Presentazione Cliente a tutto schermo (sola lettura)"
+            className="flex items-center gap-1 rounded-sm border border-ink-primary bg-ink-primary px-2 py-1 text-xs font-medium text-white hover:bg-layer-structure transition-colors whitespace-nowrap"
+          >
+            <Presentation className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Presenta</span>
+          </button>
+        )}
 
         {activeTab === 'project' && (
           <button

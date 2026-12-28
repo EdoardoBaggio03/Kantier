@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { FinishMaterial } from '@/types/project';
+import type { FinishMaterial, WallFaceFinish, WallFinishPreset } from '@/types/project';
 
 export interface MaterialOption {
   id: FinishMaterial;
@@ -704,5 +704,362 @@ export function getFabricPbrSpec(baseColor: string, realistic: boolean): PbrMate
     bumpMap: bundle.bumpMap,
     bumpScale: 0.004,
     envMapIntensity: 0.45,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Per-Face Wall Finishes (Lato A / Lato B) — 100% offline world-scale PBR
+// ---------------------------------------------------------------------------
+
+export interface WallFinishCatalogItem {
+  id: WallFinishPreset;
+  label: string;
+  swatchHex: string;
+  roughness: number;
+  metalness: number;
+  bumpScale: number;
+  envMapIntensity: number;
+  /** True when diffuse map is neutral/white so Three.js `color` tints it cleanly */
+  tintable: boolean;
+}
+
+export const WALL_FINISH_CATALOG: WallFinishCatalogItem[] = [
+  { id: 'default', label: 'Predefinito', swatchHex: '#E5E2D9', roughness: 0.9, metalness: 0, bumpScale: 0.003, envMapIntensity: 0.55, tintable: true },
+  { id: 'plaster_white', label: 'Bianco Caldo', swatchHex: '#F4F1EA', roughness: 0.9, metalness: 0, bumpScale: 0.003, envMapIntensity: 0.52, tintable: true },
+  { id: 'plaster_warm', label: 'Panna / Crema', swatchHex: '#EAE2D3', roughness: 0.9, metalness: 0, bumpScale: 0.0032, envMapIntensity: 0.52, tintable: true },
+  { id: 'plaster_sand', label: 'Sabbia', swatchHex: '#D8CCB8', roughness: 0.91, metalness: 0, bumpScale: 0.0035, envMapIntensity: 0.52, tintable: true },
+  { id: 'plaster_sage', label: 'Verde Salvia', swatchHex: '#B6C1B0', roughness: 0.91, metalness: 0, bumpScale: 0.0035, envMapIntensity: 0.5, tintable: true },
+  { id: 'plaster_terracotta', label: 'Terracotta', swatchHex: '#C57B5E', roughness: 0.92, metalness: 0, bumpScale: 0.0038, envMapIntensity: 0.48, tintable: true },
+  { id: 'plaster_charcoal', label: 'Antracite', swatchHex: '#43464A', roughness: 0.89, metalness: 0.02, bumpScale: 0.0035, envMapIntensity: 0.55, tintable: true },
+  { id: 'limewash_beige', label: 'Calce Spatolata', swatchHex: '#DDD3C2', roughness: 0.92, metalness: 0, bumpScale: 0.0045, envMapIntensity: 0.52, tintable: true },
+  { id: 'wood_slats_oak', label: 'Listelli Rovere', swatchHex: '#B88E62', roughness: 0.78, metalness: 0, bumpScale: 0.014, envMapIntensity: 0.72, tintable: false },
+  { id: 'wood_slats_walnut', label: 'Listelli Noce', swatchHex: '#6F4E37', roughness: 0.76, metalness: 0, bumpScale: 0.014, envMapIntensity: 0.72, tintable: false },
+  { id: 'boiserie_cream', label: 'Boiserie Crema', swatchHex: '#ECE6DA', roughness: 0.84, metalness: 0, bumpScale: 0.0095, envMapIntensity: 0.62, tintable: true },
+  { id: 'wallpaper_linen', label: 'Carta Lino', swatchHex: '#E4DDD0', roughness: 0.93, metalness: 0, bumpScale: 0.0042, envMapIntensity: 0.45, tintable: true },
+  { id: 'microcement_grey', label: 'Microcemento', swatchHex: '#A6A49E', roughness: 0.72, metalness: 0.03, bumpScale: 0.0055, envMapIntensity: 0.72, tintable: true },
+];
+
+const WALL_FINISH_MAP = new Map<WallFinishPreset, WallFinishCatalogItem>(
+  WALL_FINISH_CATALOG.map((item) => [item.id, item]),
+);
+
+export function getWallFinishCatalogItem(preset: WallFinishPreset): WallFinishCatalogItem {
+  return WALL_FINISH_MAP.get(preset) ?? WALL_FINISH_CATALOG[0]!;
+}
+
+/**
+ * Generates world-scale procedural CanvasTexture PBR bundles for per-face wall finishes.
+ * Wall cap UVs are in exact meters (`1 UV = 1 m`), so repeat factors represent tiles per meter!
+ * Stored in `realisticBundleCache` and disposed automatically by `clearPbrTextureCache()`.
+ */
+function makeWallFinishPbrBundle(preset: WallFinishPreset): RealisticTextureBundle | null {
+  if (typeof document === 'undefined' || preset === 'default') return null;
+
+  // Group matte monochrome plasters onto a shared neutral plaster grain texture to keep VRAM tiny
+  const cacheKey = preset.startsWith('plaster_') ? 'wf_plaster_matte' : `wf_${preset}`;
+  const cached = realisticBundleCache.get(cacheKey);
+  if (cached) return cached;
+
+  const size = 512;
+  const colCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  const bumpCanvas = document.createElement('canvas');
+  colCanvas.width = roughCanvas.width = bumpCanvas.width = size;
+  colCanvas.height = roughCanvas.height = bumpCanvas.height = size;
+
+  const colCtx = colCanvas.getContext('2d');
+  const roughCtx = roughCanvas.getContext('2d');
+  const bumpCtx = bumpCanvas.getContext('2d');
+  if (!colCtx || !roughCtx || !bumpCtx) return null;
+
+  const colImg = colCtx.createImageData(size, size);
+  const roughImg = roughCtx.createImageData(size, size);
+  const bumpImg = bumpCtx.createImageData(size, size);
+
+  let repeatX = 1.0; // tiles per meter
+  let repeatY = 1.0;
+
+  if (cacheKey === 'wf_plaster_matte') {
+    repeatX = 1.2;
+    repeatY = 1.2;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const cloud = tileableFbm(u, v, 4, 3, 101);
+        const grain = tileableValueNoise(u, v, 64, 64, 107);
+        const lum = clampByte(244 + (cloud - 0.5) * 14 + (grain - 0.5) * 8);
+        colImg.data[idx] = lum;
+        colImg.data[idx + 1] = lum;
+        colImg.data[idx + 2] = lum;
+        colImg.data[idx + 3] = 255;
+
+        const rVal = clampByte(232 + (grain - 0.5) * 18);
+        roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = rVal;
+        roughImg.data[idx + 3] = 255;
+
+        const bVal = clampByte(128 + (grain - 0.5) * 42 + (cloud - 0.5) * 18);
+        bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = bVal;
+        bumpImg.data[idx + 3] = 255;
+      }
+    }
+  } else if (preset === 'limewash_beige') {
+    repeatX = 0.65;
+    repeatY = 0.65;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const brush = tileableFbm(u * 1.4, v * 0.85, 3, 4, 211);
+        const veil = tileableFbm(u + brush * 0.12, v, 5, 3, 223);
+        const fine = tileableValueNoise(u, v, 48, 48, 227);
+        const lum = clampByte(235 + (veil - 0.5) * 34 + (fine - 0.5) * 10);
+        colImg.data[idx] = lum;
+        colImg.data[idx + 1] = clampByte(lum - 2);
+        colImg.data[idx + 2] = clampByte(lum - 5);
+        colImg.data[idx + 3] = 255;
+
+        const rVal = clampByte(228 + (veil - 0.5) * 28);
+        roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = rVal;
+        roughImg.data[idx + 3] = 255;
+
+        const bVal = clampByte(128 + (veil - 0.5) * 58 + (fine - 0.5) * 24);
+        bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = bVal;
+        bumpImg.data[idx + 3] = 255;
+      }
+    }
+  } else if (preset === 'wood_slats_oak' || preset === 'wood_slats_walnut') {
+    // 1 tile = 60 cm wide (~10 vertical slats of 4.2 cm + 1.8 cm dark acoustic felt groove)
+    repeatX = 1.65;
+    repeatY = 0.55;
+    const isWalnut = preset === 'wood_slats_walnut';
+    const baseR = isWalnut ? 112 : 186;
+    const baseG = isWalnut ? 79 : 144;
+    const baseB = isWalnut ? 56 : 98;
+    const slatCount = 10;
+
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const slatPos = (u * slatCount) % 1;
+        const slatId = Math.floor(u * slatCount);
+        const isGroove = slatPos < 0.28;
+
+        if (isGroove) {
+          // Dark matte acoustic felt backing between vertical wood slats
+          const felt = tileableValueNoise(u, v, 64, 64, 307);
+          const fLum = clampByte(34 + (felt - 0.5) * 10);
+          colImg.data[idx] = fLum;
+          colImg.data[idx + 1] = clampByte(fLum - 1);
+          colImg.data[idx + 2] = clampByte(fLum - 2);
+          colImg.data[idx + 3] = 255;
+
+          roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = 246;
+          roughImg.data[idx + 3] = 255;
+
+          bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = 22;
+          bumpImg.data[idx + 3] = 255;
+        } else {
+          // Subtle bevel along slat edges + vertical wood grain
+          const localSlat = (slatPos - 0.28) / 0.72;
+          const edgeShadow = Math.min(localSlat, 1 - localSlat) < 0.08 ? 0.88 : 1.0;
+          const plankShift = (hash2DPeriodic(slatId, 3, slatCount, 311) - 0.5) * 20;
+          const grain = tileableFbm(u * 4.5, v * 0.5, 4, 4, 317 + slatId);
+          const streaks = Math.sin((localSlat * 10 + grain * 5) * Math.PI) * 0.5 + 0.5;
+          const delta = plankShift + (streaks - 0.5) * 20;
+
+          colImg.data[idx] = clampByte((baseR + delta) * edgeShadow);
+          colImg.data[idx + 1] = clampByte((baseG + delta * 0.85) * edgeShadow);
+          colImg.data[idx + 2] = clampByte((baseB + delta * 0.65) * edgeShadow);
+          colImg.data[idx + 3] = 255;
+
+          const rVal = clampByte(188 + (streaks - 0.5) * 28);
+          roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = rVal;
+          roughImg.data[idx + 3] = 255;
+
+          const bVal = clampByte((edgeShadow < 1 ? 180 : 225) + (streaks - 0.5) * 18);
+          bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = bVal;
+          bumpImg.data[idx + 3] = 255;
+        }
+      }
+    }
+  } else if (preset === 'boiserie_cream') {
+    // Classic architectural wall paneling: 1 tile = 1.0 m wide × 1.35 m tall framed moldings
+    repeatX = 1.0;
+    repeatY = 0.74;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const fine = tileableValueNoise(u, v, 40, 40, 401);
+
+        // Recessed framed rectangle inside each panel tile
+        const inOuterX = u > 0.1 && u < 0.9;
+        const inOuterY = v > 0.1 && v < 0.9;
+        const inInnerX = u > 0.15 && u < 0.85;
+        const inInnerY = v > 0.15 && v < 0.85;
+        const onOuterBorder = inOuterX && inOuterY && !(u > 0.125 && u < 0.875 && v > 0.125 && v < 0.875);
+        const onInnerBead = inInnerX && inInnerY && !(u > 0.175 && u < 0.825 && v > 0.175 && v < 0.825);
+
+        let heightVal = 128;
+        let shade = 244;
+        if (onOuterBorder) {
+          heightVal = 220;
+          shade = 232;
+        } else if (onInnerBead) {
+          heightVal = 195;
+          shade = 238;
+        } else if (inOuterX && inOuterY && !inInnerX) {
+          heightVal = 105;
+          shade = 248;
+        }
+
+        const lum = clampByte(shade + (fine - 0.5) * 6);
+        colImg.data[idx] = lum;
+        colImg.data[idx + 1] = lum;
+        colImg.data[idx + 2] = lum;
+        colImg.data[idx + 3] = 255;
+
+        const rVal = clampByte(208 + (fine - 0.5) * 14);
+        roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = rVal;
+        roughImg.data[idx + 3] = 255;
+
+        const bVal = clampByte(heightVal + (fine - 0.5) * 10);
+        bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = bVal;
+        bumpImg.data[idx + 3] = 255;
+      }
+    }
+  } else if (preset === 'wallpaper_linen') {
+    repeatX = 2.4;
+    repeatY = 2.4;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const warp = Math.sin(u * 96 * Math.PI) * 0.5 + 0.5;
+        const weft = Math.sin(v * 88 * Math.PI) * 0.5 + 0.5;
+        const weave = (warp * 0.55 + weft * 0.45);
+        const slub = tileableFbm(u, v, 6, 3, 503);
+        const lum = clampByte(238 + (weave - 0.5) * 18 + (slub - 0.5) * 14);
+        colImg.data[idx] = lum;
+        colImg.data[idx + 1] = clampByte(lum - 1);
+        colImg.data[idx + 2] = clampByte(lum - 3);
+        colImg.data[idx + 3] = 255;
+
+        const rVal = clampByte(236 + (weave - 0.5) * 16);
+        roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = rVal;
+        roughImg.data[idx + 3] = 255;
+
+        const bVal = clampByte(128 + (weave - 0.5) * 54 + (slub - 0.5) * 20);
+        bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = bVal;
+        bumpImg.data[idx + 3] = 255;
+      }
+    }
+  } else {
+    // microcement_grey: soft troweled clouds & satin-matte micro-sheen
+    repeatX = 0.7;
+    repeatY = 0.7;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const idx = (y * size + x) * 4;
+        const cloudA = tileableFbm(u, v, 3, 4, 607);
+        const cloudB = tileableFbm(u + cloudA * 0.15, v - cloudA * 0.1, 6, 3, 613);
+        const fine = tileableValueNoise(u, v, 56, 56, 619);
+        const lum = clampByte(226 + (cloudB - 0.5) * 38 + (fine - 0.5) * 10);
+        colImg.data[idx] = lum;
+        colImg.data[idx + 1] = lum;
+        colImg.data[idx + 2] = lum;
+        colImg.data[idx + 3] = 255;
+
+        // Satin-matte trowel variation (roughness ~0.65 - 0.82)
+        const rVal = clampByte(186 + (cloudA - 0.5) * 42);
+        roughImg.data[idx] = roughImg.data[idx + 1] = roughImg.data[idx + 2] = rVal;
+        roughImg.data[idx + 3] = 255;
+
+        const bVal = clampByte(128 + (cloudB - 0.5) * 46 + (fine - 0.5) * 20);
+        bumpImg.data[idx] = bumpImg.data[idx + 1] = bumpImg.data[idx + 2] = bVal;
+        bumpImg.data[idx + 3] = 255;
+      }
+    }
+  }
+
+  colCtx.putImageData(colImg, 0, 0);
+  roughCtx.putImageData(roughImg, 0, 0);
+  bumpCtx.putImageData(bumpImg, 0, 0);
+
+  const bundle: RealisticTextureBundle = {
+    map: configureTexture(colCanvas, true, repeatX, repeatY, currentMaxAnisotropy),
+    roughnessMap: configureTexture(roughCanvas, false, repeatX, repeatY, currentMaxAnisotropy),
+    bumpMap: configureTexture(bumpCanvas, false, repeatX, repeatY, currentMaxAnisotropy),
+  };
+
+  realisticBundleCache.set(cacheKey, bundle);
+  return bundle;
+}
+
+/**
+ * Resolves a per-face wall finish (`finishSideA` / `finishSideB`) into a PbrMaterialSpec.
+ * Falls back cleanly to the wall's base `material`/`fallbackColor` when unset or `'default'`.
+ */
+export function getWallFaceFinishPbrSpec(
+  finish: WallFaceFinish | undefined,
+  fallbackMaterial: FinishMaterial | undefined,
+  fallbackColor: string,
+  realistic: boolean,
+): PbrMaterialSpec {
+  if (!finish || (finish.preset === 'default' && !finish.color)) {
+    return getPbrMaterialSpec(fallbackMaterial, fallbackColor, realistic);
+  }
+
+  const meta = getWallFinishCatalogItem(finish.preset);
+  const resolvedColor = finish.color || meta.swatchHex;
+
+  if (!realistic) {
+    return {
+      color: resolvedColor,
+      roughness: meta.roughness,
+      metalness: meta.metalness,
+      map: null,
+      roughnessMap: null,
+      bumpMap: null,
+      bumpScale: 0,
+      envMapIntensity: 1,
+    };
+  }
+
+  const bundle =
+    finish.preset === 'default'
+      ? makeWallFinishPbrBundle('plaster_white')
+      : makeWallFinishPbrBundle(finish.preset);
+  if (!bundle) {
+    return {
+      color: resolvedColor,
+      roughness: meta.roughness,
+      metalness: meta.metalness,
+      map: null,
+      roughnessMap: null,
+      bumpMap: null,
+      bumpScale: 0,
+      envMapIntensity: meta.envMapIntensity,
+    };
+  }
+
+  return {
+    color: meta.tintable || finish.color ? resolvedColor : '#FFFFFF',
+    roughness: 1.0,
+    metalness: meta.metalness,
+    map: bundle.map,
+    roughnessMap: bundle.roughnessMap,
+    bumpMap: bundle.bumpMap,
+    bumpScale: meta.bumpScale,
+    envMapIntensity: meta.envMapIntensity,
   };
 }

@@ -1095,6 +1095,7 @@ export function migrateProject(raw: unknown): KantierProject {
       floors: normalizedFloors,
       priceList: mergedPriceList,
       ...(Array.isArray(candidate.siteNotes) ? { siteNotes: candidate.siteNotes } : {}),
+      ...(Array.isArray(candidate.savedViews) ? { savedViews: candidate.savedViews } : {}),
     };
   }
 

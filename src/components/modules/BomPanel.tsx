@@ -7,10 +7,13 @@ import {
   Image as ImageIcon,
   LayoutPanelTop,
   Info,
+  ShoppingBag,
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { OpeningsSchedulePanel } from '@/components/modules/OpeningsSchedulePanel';
+import { ShoppingListPanel } from '@/components/modules/ShoppingListPanel';
+import { hasPopulatedShoppingInfo } from '@/engine/shoppingList';
 import { LAYER_META, getActiveFloor } from '@/data/defaults';
 import {
   BOM_CATEGORY_LABELS,
@@ -53,6 +56,15 @@ export function BomPanel() {
 
   const totalOpeningsCount = useMemo(
     () => project.floors.reduce((sum, fl) => sum + fl.openings.length, 0),
+    [project.floors],
+  );
+  const shoppingItemsCount = useMemo(
+    () =>
+      project.floors.reduce(
+        (sum, fl) =>
+          sum + fl.furniture.filter((f) => hasPopulatedShoppingInfo(f.shopping)).length,
+        0,
+      ),
     [project.floors],
   );
 
@@ -150,11 +162,30 @@ export function BomPanel() {
             {totalOpeningsCount}
           </span>
         </button>
+        <button
+          type="button"
+          onClick={() => setBomSubTab('shopping')}
+          className={`flex items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-colors ${
+            bomSubTab === 'shopping'
+              ? 'bg-canvas-surface text-ink-primary shadow-sm border border-canvas-borderStrong'
+              : 'text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          <ShoppingBag className="h-3.5 w-3.5" />
+          <span>Lista Acquisti</span>
+          <span className="rounded-[2px] bg-canvas-panel border border-canvas-border px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-secondary tabular-nums">
+            {shoppingItemsCount}
+          </span>
+        </button>
       </div>
 
       {bomSubTab === 'openings' ? (
         <div className="flex-1 min-h-0 overflow-hidden">
           <OpeningsSchedulePanel />
+        </div>
+      ) : bomSubTab === 'shopping' ? (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <ShoppingListPanel />
         </div>
       ) : (
         <>

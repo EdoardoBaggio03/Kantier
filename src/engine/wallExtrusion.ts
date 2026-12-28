@@ -134,14 +134,121 @@ function clampOpeningsForWall(wall: Wall, openings: Opening[]): ClampedOpeningSp
   return clean;
 }
 
+/** Returns true when a wall defines a custom per-face finish on Lato A and/or Lato B. */
+export function hasPerFaceWallFinish(wall: Pick<Wall, 'finishSideA' | 'finishSideB'>): boolean {
+  const aActive = Boolean(
+    wall.finishSideA && (wall.finishSideA.preset !== 'default' || wall.finishSideA.color),
+  );
+  const bActive = Boolean(
+    wall.finishSideB && (wall.finishSideB.preset !== 'default' || wall.finishSideB.color),
+  );
+  return aActive || bActive;
+}
+
+/**
+ * Splits a non-indexed extruded wall geometry into 3 clean material groups based on
+ * local triangle normal Z (which aligns with 2D wall face normals after rotationY = -theta2D):
+ * - materialIndex 0: edges, top/bottom caps, opening jambs (`|nz| <= 0.5`)
+ * - materialIndex 1: Lato A face (`nz > 0.5`, outward normal `+nA`)
+ * - materialIndex 2: Lato B face (`nz < -0.5`, outward normal `-nA`)
+ * Also enforces world-scale UVs in meters (`u = x` on Lato A, `u = lengthM - x` on Lato B, `v = y`)
+ * so wood slats / boiserie / wallpaper never stretch across different wall lengths.
+ */
+function splitWallGeometryByFace(
+  geometry: THREE.ExtrudeGeometry,
+  lengthM: number,
+): THREE.BufferGeometry {
+  const src = geometry.index ? geometry.toNonIndexed() : geometry;
+  const posAttr = src.getAttribute('position');
+  const normAttr = src.getAttribute('normal');
+  const uvAttr = src.getAttribute('uv');
+  const vertCount = posAttr.count;
+  const triCount = Math.floor(vertCount / 3);
+
+  const buckets: [number[], number[], number[]] = [[], [], []];
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const nz = (normAttr.getZ(i0) + normAttr.getZ(i0 + 1) + normAttr.getZ(i0 + 2)) / 3;
+    if (nz > 0.5) buckets[1].push(t);
+    else if (nz < -0.5) buckets[2].push(t);
+    else buckets[0].push(t);
+  }
+
+  const outPos = new Float32Array(vertCount * 3);
+  const outNorm = new Float32Array(vertCount * 3);
+  const outUv = new Float32Array(vertCount * 2);
+
+  let cursorVert = 0;
+  const groupStarts = [0, 0, 0];
+  const groupCounts = [0, 0, 0];
+
+  for (let g = 0; g < 3; g++) {
+    groupStarts[g] = cursorVert;
+    const tris = buckets[g]!;
+    groupCounts[g] = tris.length * 3;
+    for (let k = 0; k < tris.length; k++) {
+      const base = tris[k]! * 3;
+      for (let v = 0; v < 3; v++) {
+        const si = base + v;
+        const di = cursorVert++;
+        const px = posAttr.getX(si);
+        const py = posAttr.getY(si);
+        const pz = posAttr.getZ(si);
+        outPos[di * 3] = px;
+        outPos[di * 3 + 1] = py;
+        outPos[di * 3 + 2] = pz;
+
+        outNorm[di * 3] = normAttr.getX(si);
+        outNorm[di * 3 + 1] = normAttr.getY(si);
+        outNorm[di * 3 + 2] = normAttr.getZ(si);
+
+        if (g === 1) {
+          // Lato A: world-scale meters (u = x, v = y)
+          outUv[di * 2] = px;
+          outUv[di * 2 + 1] = py;
+        } else if (g === 2) {
+          // Lato B: mirrored world-scale meters (u = lengthM - x, v = y)
+          outUv[di * 2] = lengthM - px;
+          outUv[di * 2 + 1] = py;
+        } else {
+          outUv[di * 2] = uvAttr ? uvAttr.getX(si) : px;
+          outUv[di * 2 + 1] = uvAttr ? uvAttr.getY(si) : py;
+        }
+      }
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  out.clearGroups();
+  for (let g = 0; g < 3; g++) {
+    if (groupCounts[g]! > 0) {
+      out.addGroup(groupStarts[g]!, groupCounts[g]!, g);
+    }
+  }
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+
+  if (src !== geometry) src.dispose();
+  geometry.dispose();
+  return out;
+}
+
 /**
  * Generates an extruded wall BufferGeometry with crisp door/window cutouts using
  * THREE.Shape + shape.holes + THREE.ExtrudeGeometry (zero CSG overhead).
  * - Floor-level doors (sill <= 5mm) cleanly notch the outer Shape bottom contour so no threshold bar blocks the opening.
  * - Elevated openings (windows) are cut via shape.holes.
  * - Geometry is centered along local Z (-thickness/2 .. +thickness/2) so it matches the 2D wall footprint to the millimeter.
+ * - When `splitFaceGroups` is true, splits triangles into 3 groups (0=edges, 1=Lato A, 2=Lato B) with world-scale meter UVs.
  */
-export function buildWallGeometry(wall: Wall, wallOpenings: Opening[]): THREE.ExtrudeGeometry {
+export function buildWallGeometry(
+  wall: Wall,
+  wallOpenings: Opening[],
+  splitFaceGroups = false,
+): THREE.BufferGeometry {
   const { lengthM, heightM, thicknessM } = getWallTransform3D(wall);
   const spans = clampOpeningsForWall(wall, wallOpenings);
 
@@ -185,6 +292,10 @@ export function buildWallGeometry(wall: Wall, wallOpenings: Opening[]): THREE.Ex
   // Center extrusion along wall centerline
   geometry.translate(0, 0, -thicknessM / 2);
   geometry.computeVertexNormals();
+
+  if (splitFaceGroups) {
+    return splitWallGeometryByFace(geometry, lengthM);
+  }
   return geometry;
 }
 
