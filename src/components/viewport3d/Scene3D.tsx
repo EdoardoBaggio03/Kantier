@@ -56,6 +56,7 @@ import {
 } from '@/services/fileIO';
 import { WallMesh3D } from '@/components/viewport3d/WallMesh3D';
 import { isElementVisibleInPhase } from '@/engine/constructionPhase';
+import { computeWallJoinPolygons } from '@/engine/wallJoins';
 import { Staircase3D } from '@/components/viewport3d/Staircase3D';
 import { MepNetwork3D } from '@/components/viewport3d/MepNetwork3D';
 import { Furniture3D } from '@/components/viewport3d/Furniture3D';
@@ -506,6 +507,11 @@ const FloorGroup3D = memo(function FloorGroup3D({
     [floor.walls, phaseView],
   );
 
+  const wallJoins = useMemo(
+    () => computeWallJoinPolygons(visibleWalls, phaseView),
+    [visibleWalls, phaseView],
+  );
+
   const openingsByWall = useMemo(() => {
     const map = new Map<string, Opening[]>();
     for (const op of floor.openings) {
@@ -613,6 +619,7 @@ const FloorGroup3D = memo(function FloorGroup3D({
               wall={wall}
               openings={openingsByWall.get(wall.id) ?? EMPTY_OPENINGS}
               virtualCutouts={stairCutoutsByWall.get(wall.id)}
+              wallJoin={wallJoins.get(wall.id)}
               phaseView={phaseView}
               selectedWall={isActiveFloor && selection?.kind === 'wall' && selection.id === wall.id}
               selectedOpeningId={

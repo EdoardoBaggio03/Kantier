@@ -33,6 +33,7 @@ import {
 import { loadSavedDefaultPricing } from '@/engine/pricing';
 import { createId, distance2D, wallLength } from '@/engine/geometry';
 import { computeUnderlayCalibration } from '@/engine/underlayMath';
+import type { NeighborWallEndpointAdjustment } from '@/engine/wallSnap';
 import type { AutoTraceResult } from '@/engine/autoTrace';
 import { useUiStore } from '@/store/useUiStore';
 
@@ -121,6 +122,12 @@ export interface ProjectStore {
 
   // Wall actions
   addWall: (wall: Omit<Wall, 'id'>, floorId?: string) => string;
+  /** Atomic single-undo wall creation that also applies opening-safe corner trims to adjacent walls */
+  addWallWithJoins: (
+    wall: Omit<Wall, 'id'>,
+    neighborAdjustments: NeighborWallEndpointAdjustment[],
+    floorId?: string,
+  ) => string;
   updateWall: (id: string, patch: Partial<Omit<Wall, 'id'>>, floorId?: string) => void;
   deleteWall: (id: string, floorId?: string) => void;
 
@@ -494,6 +501,50 @@ export const useProjectStore = create<ProjectStore>()(
             ...fl,
             walls: [...fl.walls, { ...wallData, id }],
           })),
+        }));
+        return id;
+      },
+
+      addWallWithJoins: (wallData, neighborAdjustments, floorId) => {
+        const id = createId('wall');
+        set((state) => ({
+          project: updateFloor(state.project, floorId, (fl) => {
+            if (neighborAdjustments.length === 0) {
+              return {
+                ...fl,
+                walls: [...fl.walls, { ...wallData, id }],
+              };
+            }
+            const adjByWall = new Map<string, NeighborWallEndpointAdjustment>();
+            for (const adj of neighborAdjustments) {
+              adjByWall.set(adj.wallId, adj);
+            }
+            const nextWalls = fl.walls.map((w) => {
+              const adj = adjByWall.get(w.id);
+              if (!adj) return w;
+              return { ...w, [adj.endpoint]: adj.newPoint };
+            });
+            const wallById = new Map(nextWalls.map((w) => [w.id, w]));
+            const nextOpenings = fl.openings.map((op) => {
+              const adj = adjByWall.get(op.wallId);
+              if (!adj) return op;
+              const host = wallById.get(op.wallId);
+              if (!host) return op;
+              const wLen = wallLength(host);
+              const halfW = op.width / 2;
+              const shifted = op.offsetFromStart + adj.openingOffsetDelta;
+              const clampedOffset = Math.max(
+                halfW,
+                Math.min(Math.max(halfW, wLen - halfW), shifted),
+              );
+              return { ...op, offsetFromStart: Math.round(clampedOffset * 10) / 10 };
+            });
+            return {
+              ...fl,
+              walls: [...nextWalls, { ...wallData, id }],
+              openings: nextOpenings,
+            };
+          }),
         }));
         return id;
       },

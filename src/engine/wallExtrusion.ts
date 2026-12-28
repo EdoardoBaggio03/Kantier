@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { FloorLevel, Opening, Point2D, Room, Wall } from '@/types/project';
 import { projectPointOntoSegment, wallAngleRad, wallLength } from '@/engine/geometry';
+import type { WallJoinResult } from '@/engine/wallJoins';
 
 export const CM_TO_M = 0.01;
 
@@ -169,8 +170,9 @@ function splitWallGeometryByFace(
   for (let t = 0; t < triCount; t++) {
     const i0 = t * 3;
     const nz = (normAttr.getZ(i0) + normAttr.getZ(i0 + 1) + normAttr.getZ(i0 + 2)) / 3;
-    if (nz > 0.5) buckets[1].push(t);
-    else if (nz < -0.5) buckets[2].push(t);
+    // Strict ±0.98 threshold so oblique 45° miter end-caps (|nz| ~ 0.707) stay in edge group 0
+    if (nz > 0.98) buckets[1].push(t);
+    else if (nz < -0.98) buckets[2].push(t);
     else buckets[0].push(t);
   }
 
@@ -248,6 +250,7 @@ export function buildWallGeometry(
   wall: Wall,
   wallOpenings: Opening[],
   splitFaceGroups = false,
+  wallJoin?: WallJoinResult,
 ): THREE.BufferGeometry {
   const { lengthM, heightM, thicknessM } = getWallTransform3D(wall);
   const spans = clampOpeningsForWall(wall, wallOpenings);
@@ -291,7 +294,54 @@ export function buildWallGeometry(
 
   // Center extrusion along wall centerline
   geometry.translate(0, 0, -thicknessM / 2);
+
+  // Apply L-miter / T-junction per-face end trims without ever cutting into an opening
+  if (wallJoin) {
+    const firstOpenU0 = spans.length > 0 ? spans[0]!.u0 : lengthM;
+    const lastOpenU1 = spans.length > 0 ? spans[spans.length - 1]!.u1 : 0;
+    const safeMaxStart = spans.length > 0 ? firstOpenU0 - 0.015 : lengthM * 0.45;
+    const safeMinEnd = spans.length > 0 ? lastOpenU1 + 0.015 : lengthM * 0.55;
+
+    const uStartA = Math.min(safeMaxStart, wallJoin.start.sideA * CM_TO_M);
+    const uStartB = Math.min(safeMaxStart, wallJoin.start.sideB * CM_TO_M);
+    const uEndA = Math.max(safeMinEnd, wallJoin.end.sideA * CM_TO_M);
+    const uEndB = Math.max(safeMinEnd, wallJoin.end.sideB * CM_TO_M);
+
+    const hasTrim =
+      Math.abs(uStartA) > 1e-4 ||
+      Math.abs(uStartB) > 1e-4 ||
+      Math.abs(uEndA - lengthM) > 1e-4 ||
+      Math.abs(uEndB - lengthM) > 1e-4;
+
+    if (hasTrim && uStartA < uEndA - 0.02 && uStartB < uEndB - 0.02) {
+      const posAttr = geometry.getAttribute('position');
+      const uvAttr = geometry.getAttribute('uv');
+      const normAttr = geometry.getAttribute('normal');
+      for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i);
+        const z = posAttr.getZ(i);
+        let newX = x;
+        if (Math.abs(x) < 1e-4) {
+          newX = z >= 0 ? uStartA : uStartB;
+        } else if (Math.abs(x - lengthM) < 1e-4) {
+          newX = z >= 0 ? uEndA : uEndB;
+        }
+        if (newX !== x) {
+          posAttr.setX(i, newX);
+          // Keep world-scale planar UVs undistorted on Lato A/B faces
+          if (uvAttr && normAttr && Math.abs(normAttr.getZ(i)) > 0.9) {
+            uvAttr.setX(i, newX);
+          }
+        }
+      }
+      posAttr.needsUpdate = true;
+      if (uvAttr) uvAttr.needsUpdate = true;
+    }
+  }
+
   geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
 
   if (splitFaceGroups) {
     return splitWallGeometryByFace(geometry, lengthM);

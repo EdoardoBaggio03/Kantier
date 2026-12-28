@@ -54,7 +54,20 @@ export interface SnapSettings {
   midpoints: boolean;
 }
 
-export type SnapKind = 'endpoint' | 'midpoint' | 'ortho' | 'grid' | 'wall' | 'none';
+export type WallDrawAlignment = 'left' | 'center' | 'right';
+
+export type SnapKind =
+  | 'corner'
+  | 'endpoint'
+  | 'perpendicular'
+  | 'intersection'
+  | 'midpoint'
+  | 'on_wall'
+  | 'tracking'
+  | 'ortho'
+  | 'grid'
+  | 'wall'
+  | 'none';
 
 export type MepRouteMode = 'node_to_node' | 'polyline';
 

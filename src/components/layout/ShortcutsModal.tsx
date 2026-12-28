@@ -29,7 +29,10 @@ const SHORTCUT_GROUPS: { title: string; rows: [string, string][] }[] = [
     title: 'Piazzamento & Strumenti',
     rows: [
       ['V', 'Seleziona / Sposta elementi'],
-      ['W', 'Disegna Muro (digita lunghezza + Invio)'],
+      ['W', 'Disegna Muro in catena (digita lunghezza + Invio)'],
+      ['Tab (con Muro attivo)', 'Cambia filo muro: Filo SX → Centro → Filo DX'],
+      ['Shift / Alt (con Muro)', 'Shift libera angolo · Alt disattiva snap temporaneamente'],
+      ['Esc / Doppio clic / Tasto DX', 'Termina catena muri attiva'],
       ['D / I', 'Inserisci Porta / Finestra su muro'],
       ['R (senza arredo selezionato)', 'Disegna Stanza (poligono)'],
       ['A', 'Posiziona Arredo (R / Shift+R ruota il ghost prima del click)'],

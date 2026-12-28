@@ -34,9 +34,18 @@ import {
 import { getOpeningCodeMap } from '@/engine/openingsSchedule';
 import {
   getVisibleFloorStructure,
+  resolveConstructionPhase,
   resolveOpeningEffectivePhase,
 } from '@/engine/constructionPhase';
 import { buildAutoDimensions } from '@/engine/autoDimensions';
+import { computeWallJoinPolygons, type WallJoinResult } from '@/engine/wallJoins';
+import {
+  computeWallCenterlineFromRef,
+  computeWallCommitWithAutoJoin,
+  pointAtExactRefDistance,
+  resolveWallSnap,
+  type WallSnapResult,
+} from '@/engine/wallSnap';
 import {
   computeMagneticSnap,
   computePolygonAreaSqm,
@@ -46,7 +55,6 @@ import {
   findNearestWall,
   formatLength,
   getWallPolygon,
-  pointAtExactDistance,
   projectPointOntoSegment,
   wallAngleDeg,
   wallAngleRad,
@@ -82,7 +90,7 @@ import type {
   Point3D,
   Wall,
 } from '@/types/project';
-import type { SelectionTarget, SnapKind } from '@/types/tools';
+import type { SelectionTarget, SnapKind, WallDrawAlignment } from '@/types/tools';
 
 interface CameraState {
   x: number;
@@ -967,7 +975,7 @@ export function Canvas2D() {
   const siteNotes = useProjectStore((s) => s.project.siteNotes);
   const layers = useProjectStore((s) => s.project.layers);
   const unit = useProjectStore((s) => s.project.meta.unit);
-  const addWall = useProjectStore((s) => s.addWall);
+  const addWallWithJoins = useProjectStore((s) => s.addWallWithJoins);
   const updateWall = useProjectStore((s) => s.updateWall);
   const addOpening = useProjectStore((s) => s.addOpening);
   const updateOpening = useProjectStore((s) => s.updateOpening);
@@ -1021,6 +1029,10 @@ export function Canvas2D() {
     () => getVisibleFloorStructure(activeFloor, phaseView),
     [activeFloor, phaseView],
   );
+  const wallJoins = useMemo(
+    () => computeWallJoinPolygons(visibleWalls, phaseView),
+    [visibleWalls, phaseView],
+  );
   const autoDimensions = useMemo(
     () => (showAutoDimensions ? buildAutoDimensions(activeFloor, phaseView) : null),
     [showAutoDimensions, activeFloor, phaseView],
@@ -1056,6 +1068,10 @@ export function Canvas2D() {
   const setSelection = useUiStore((s) => s.setSelection);
   const snap = useUiStore((s) => s.snap);
   const draft = useUiStore((s) => s.draft);
+  const wallDrawAlignment = useUiStore((s) => s.wallDrawAlignment);
+  const setWallDrawAlignment = useUiStore((s) => s.setWallDrawAlignment);
+  const cycleWallDrawAlignment = useUiStore((s) => s.cycleWallDrawAlignment);
+  const triggerInvalidate3D = useUiStore((s) => s.triggerInvalidate3D);
   const setCursorFeedback = useUiStore((s) => s.setCursorFeedback);
   const setCursorInCanvas2D = useUiStore((s) => s.setCursorInCanvas2D);
   const setZoomPercent = useUiStore((s) => s.setZoomPercent);
@@ -1107,9 +1123,16 @@ export function Canvas2D() {
   const dynamicRulersRef = useRef<DynamicRulerSegment[] | null>(null);
   const dynamicRulersLayerRef = useRef<Konva.Layer | null>(null);
   const shiftPressedRef = useRef(false);
+  const altPressedRef = useRef(false);
+  const rawCursorWorldRef = useRef<Point2D | null>(null);
 
   // Interactive drafting state
   const [wallAnchor, setWallAnchor] = useState<Point2D | null>(null);
+  const [wallChainStart, setWallChainStart] = useState<Point2D | null>(null);
+  const [lastChainWallId, setLastChainWallId] = useState<string | null>(null);
+  const [lastChainAngleRad, setLastChainAngleRad] = useState<number | null>(null);
+  const [wallStartTargetId, setWallStartTargetId] = useState<string | undefined>(undefined);
+  const [wallSnapResult, setWallSnapResult] = useState<WallSnapResult | null>(null);
   const [typedLength, setTypedLength] = useState('');
   const [roomPoints, setRoomPoints] = useState<Point2D[]>([]);
   const [calibrateStart, setCalibrateStart] = useState<Point2D | null>(null);
@@ -1362,10 +1385,76 @@ export function Canvas2D() {
     });
   }, [resetViewCounter, size.width, size.height, activeFloor.walls, activeFloor.rooms, activeFloor.floorplan, activeFloor.underlay]);
 
+  const resetWallChain = useCallback(() => {
+    setWallAnchor(null);
+    setWallChainStart(null);
+    setLastChainWallId(null);
+    setLastChainAngleRad(null);
+    setWallStartTargetId(undefined);
+    setTypedLength('');
+  }, []);
+
+  const commitWallSegment = useCallback(
+    (p1: Point2D, p2: Point2D, endTargetWallId?: string) => {
+      const plan = computeWallCommitWithAutoJoin({
+        refStart: p1,
+        refEnd: p2,
+        thicknessCm: draft.wallThicknessCm,
+        alignment: wallDrawAlignment,
+        existingWalls: visibleWalls,
+        existingOpenings: activeFloor.openings,
+        joinPolygons: wallJoins,
+        prevChainWallId: lastChainWallId,
+        chainStartPoint: wallChainStart,
+        startTargetWallId: wallStartTargetId,
+        endTargetWallId,
+      });
+
+      const id = addWallWithJoins(
+        {
+          start: plan.start,
+          end: plan.end,
+          thickness: draft.wallThicknessCm,
+          height: draft.wallHeightCm,
+          type: draft.wallType,
+        },
+        plan.neighborAdjustments,
+      );
+      triggerInvalidate3D();
+      setSelection({ kind: 'wall', id });
+
+      if (plan.closedLoop) {
+        resetWallChain();
+      } else {
+        setWallAnchor(p2);
+        setLastChainWallId(id);
+        setLastChainAngleRad(Math.atan2(p2.y - p1.y, p2.x - p1.x));
+        setWallStartTargetId(endTargetWallId);
+        setTypedLength('');
+      }
+    },
+    [
+      draft.wallThicknessCm,
+      draft.wallHeightCm,
+      draft.wallType,
+      wallDrawAlignment,
+      visibleWalls,
+      activeFloor.openings,
+      wallJoins,
+      lastChainWallId,
+      wallChainStart,
+      wallStartTargetId,
+      addWallWithJoins,
+      triggerInvalidate3D,
+      setSelection,
+      resetWallChain,
+    ],
+  );
+
   // Clear in-progress drafting when switching tools
   useEffect(() => {
-    setWallAnchor(null);
-    setTypedLength('');
+    resetWallChain();
+    setWallSnapResult(null);
     clearDynamicRulers();
     setRoomPoints([]);
     setCalibrateStart(null);
@@ -1375,7 +1464,7 @@ export function Canvas2D() {
     setHoveredMepNodeId(null);
     setRoutePolylinePts([]);
     setMepNodePreview(null);
-  }, [activeTool, draft.mepRouteMode]);
+  }, [activeTool, draft.mepRouteMode, resetWallChain]);
 
   // Keyboard handling for Space pan, drag R-rotation, Escape cancel, Enter confirm, and direct wall length entry
   useEffect(() => {
@@ -1386,6 +1475,22 @@ export function Canvas2D() {
 
       if (e.key === 'Shift') {
         shiftPressedRef.current = true;
+      }
+      if (e.key === 'Alt') {
+        altPressedRef.current = true;
+      }
+
+      // Tab cycles wall reference line (Filo SX -> Centro -> Filo DX) in real time
+      if (
+        activeTool === 'wall' &&
+        e.key === 'Tab' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        cycleWallDrawAlignment();
+        return;
       }
 
       if (e.code === 'Space') {
@@ -1421,8 +1526,12 @@ export function Canvas2D() {
       if (e.key === 'Escape') {
         // Let App.tsx close ContextMenu / ShortcutsModal first without clearing tool/selection
         if (ui.contextMenu || ui.shortcutsModalOpen) return;
-        setWallAnchor(null);
-        setTypedLength('');
+        // If actively chaining a wall, Esc first terminates the active chain cleanly
+        if (activeTool === 'wall' && wallAnchor !== null) {
+          resetWallChain();
+          return;
+        }
+        resetWallChain();
         setRoomPoints([]);
         setCalibrateStart(null);
         setMeasureSegment(null);
@@ -1454,17 +1563,12 @@ export function Canvas2D() {
           if (Number.isFinite(parsed) && parsed >= 5) {
             const distCm = unit === 'm' ? parsed * 100 : parsed;
             const dirTarget = hoverPoint ?? { x: wallAnchor.x + 100, y: wallAnchor.y };
-            const endPt = pointAtExactDistance(wallAnchor, dirTarget, distCm, snap.enabled && snap.ortho);
-            const id = addWall({
-              start: wallAnchor,
-              end: endPt,
-              thickness: draft.wallThicknessCm,
-              height: draft.wallHeightCm,
-              type: draft.wallType,
-            });
-            setSelection({ kind: 'wall', id });
-            setWallAnchor(endPt);
-            setTypedLength('');
+            const lockedRad =
+              wallSnapResult?.angleLocked && wallSnapResult.lockedAngleDeg !== undefined
+                ? (wallSnapResult.lockedAngleDeg * Math.PI) / 180
+                : null;
+            const endPt = pointAtExactRefDistance(wallAnchor, dirTarget, distCm, lockedRad);
+            commitWallSegment(wallAnchor, endPt, undefined);
           }
           return;
         }
@@ -1511,6 +1615,9 @@ export function Canvas2D() {
       if (e.key === 'Shift') {
         shiftPressedRef.current = false;
       }
+      if (e.key === 'Alt') {
+        altPressedRef.current = false;
+      }
       if (e.code === 'Space') {
         setSpacePressed(false);
         if (panRef.current.active && !panRef.current.pendingLeftPan) {
@@ -1522,6 +1629,7 @@ export function Canvas2D() {
 
     const onWindowBlur = () => {
       shiftPressedRef.current = false;
+      altPressedRef.current = false;
       setSpacePressed(false);
       clearDynamicRulers();
       panRef.current.active = false;
@@ -1544,6 +1652,7 @@ export function Canvas2D() {
     wallAnchor,
     typedLength,
     hoverPoint,
+    wallSnapResult,
     snap.enabled,
     snap.ortho,
     draft,
@@ -1551,7 +1660,9 @@ export function Canvas2D() {
     unit,
     activeFloor.rooms.length,
     activeFloor.furniture,
-    addWall,
+    commitWallSegment,
+    resetWallChain,
+    cycleWallDrawAlignment,
     addRoom,
     addMepRoute,
     routePolylinePts,
@@ -1602,8 +1713,7 @@ export function Canvas2D() {
     routePolylinePts.length > 0;
 
   const cancelDraftingChain = () => {
-    setWallAnchor(null);
-    setTypedLength('');
+    resetWallChain();
     setRoomPoints([]);
     setCalibrateStart(null);
     setMeasureSegment(null);
@@ -1751,17 +1861,45 @@ export function Canvas2D() {
       return;
     }
 
-    // Compute snapped point for drafting tools
+    if (activeTool === 'wall') {
+      const wallSnapped = resolveWallSnap(rawWorld, {
+        walls: visibleWalls,
+        rooms: activeFloor.rooms,
+        joinPolygons: wallJoins,
+        snap,
+        cameraScale: camera.scale,
+        anchorPoint: wallAnchor,
+        prevWallAngleRad: lastChainAngleRad,
+        chainStartPoint: wallChainStart,
+        altKey: evt.altKey || altPressedRef.current,
+        shiftKey: evt.shiftKey || shiftPressedRef.current,
+      });
+      setWallSnapResult(wallSnapped);
+      if (!wallAnchor) {
+        setWallAnchor(wallSnapped.point);
+        setWallChainStart(wallSnapped.point);
+        setWallStartTargetId(wallSnapped.targetWallId);
+        setLastChainWallId(null);
+        setLastChainAngleRad(null);
+        setTypedLength('');
+      } else {
+        const len = distance2D(wallAnchor, wallSnapped.point);
+        if (len >= 5) {
+          commitWallSegment(wallAnchor, wallSnapped.point, wallSnapped.targetWallId);
+        }
+      }
+      return;
+    }
+
+    // Compute snapped point for other drafting tools
     const anchorForSnap =
-      activeTool === 'wall'
-        ? wallAnchor
-        : activeTool === 'room'
-          ? roomPoints[roomPoints.length - 1] ?? null
-          : activeTool === 'mep_route' && draft.mepRouteMode === 'polyline'
-            ? routePolylinePts[routePolylinePts.length - 1] ?? null
-            : activeTool === 'calibrate'
-              ? calibrateStart
-              : null;
+      activeTool === 'room'
+        ? roomPoints[roomPoints.length - 1] ?? null
+        : activeTool === 'mep_route' && draft.mepRouteMode === 'polyline'
+          ? routePolylinePts[routePolylinePts.length - 1] ?? null
+          : activeTool === 'calibrate'
+            ? calibrateStart
+            : null;
 
     const snapRadiusCm = Math.max(8, 16 / camera.scale);
     const snapped = computeMagneticSnap(rawWorld, activeFloor.walls, snap, {
@@ -1769,28 +1907,6 @@ export function Canvas2D() {
       snapRadiusCm,
       extraPoints: activeTool === 'room' ? roomPoints : undefined,
     });
-
-    if (activeTool === 'wall') {
-      if (!wallAnchor) {
-        setWallAnchor(snapped.point);
-        setTypedLength('');
-      } else {
-        const len = distance2D(wallAnchor, snapped.point);
-        if (len >= 5) {
-          const id = addWall({
-            start: wallAnchor,
-            end: snapped.point,
-            thickness: draft.wallThicknessCm,
-            height: draft.wallHeightCm,
-            type: draft.wallType,
-          });
-          setSelection({ kind: 'wall', id });
-          setWallAnchor(snapped.point);
-          setTypedLength('');
-        }
-      }
-      return;
-    }
 
     if (activeTool === 'door' || activeTool === 'window') {
       const hit = findNearestWall(rawWorld, activeFloor.walls, Math.max(25, 22 / camera.scale));
@@ -2242,16 +2358,37 @@ export function Canvas2D() {
       return;
     }
 
+    if (activeTool === 'wall') {
+      rawCursorWorldRef.current = rawWorld;
+      const wallSnapped = resolveWallSnap(rawWorld, {
+        walls: visibleWalls,
+        rooms: activeFloor.rooms,
+        joinPolygons: wallJoins,
+        snap,
+        cameraScale: camera.scale,
+        anchorPoint: wallAnchor,
+        prevWallAngleRad: lastChainAngleRad,
+        chainStartPoint: wallChainStart,
+        altKey: e.evt.altKey || altPressedRef.current,
+        shiftKey: e.evt.shiftKey || shiftPressedRef.current,
+      });
+      setWallSnapResult(wallSnapped);
+      setHoverPoint(wallSnapped.point);
+      setHoverSnapKind(wallSnapped.kind);
+      scheduleCursorFeedback(wallSnapped.point, wallSnapped.kind);
+      return;
+    }
+
+    if (wallSnapResult !== null) setWallSnapResult(null);
+
     const anchorForSnap =
-      activeTool === 'wall'
-        ? wallAnchor
-        : activeTool === 'room'
-          ? roomPoints[roomPoints.length - 1] ?? null
-          : activeTool === 'mep_route' && draft.mepRouteMode === 'polyline'
-            ? routePolylinePts[routePolylinePts.length - 1] ?? null
-            : activeTool === 'calibrate'
-              ? calibrateStart
-              : null;
+      activeTool === 'room'
+        ? roomPoints[roomPoints.length - 1] ?? null
+        : activeTool === 'mep_route' && draft.mepRouteMode === 'polyline'
+          ? routePolylinePts[routePolylinePts.length - 1] ?? null
+          : activeTool === 'calibrate'
+            ? calibrateStart
+            : null;
 
     const effectiveSnap =
       activeTool === 'calibrate'
@@ -2308,11 +2445,15 @@ export function Canvas2D() {
       const parsed = Number(typedLength.replace(',', '.'));
       if (Number.isFinite(parsed) && parsed > 0) {
         const distCm = unit === 'm' ? parsed * 100 : parsed;
-        return pointAtExactDistance(wallAnchor, hoverPoint, distCm, snap.enabled && snap.ortho);
+        const lockedRad =
+          wallSnapResult?.angleLocked && wallSnapResult.lockedAngleDeg !== undefined
+            ? (wallSnapResult.lockedAngleDeg * Math.PI) / 180
+            : null;
+        return pointAtExactRefDistance(wallAnchor, hoverPoint, distCm, lockedRad);
       }
     }
     return hoverPoint;
-  }, [activeTool, wallAnchor, hoverPoint, typedLength, unit, snap.enabled, snap.ortho]);
+  }, [activeTool, wallAnchor, hoverPoint, typedLength, unit, wallSnapResult]);
 
   const handleSelectFloorplan = useCallback(
     () => setSelection({ kind: 'floorplan', id: 'floorplan' }),
@@ -2378,6 +2519,46 @@ export function Canvas2D() {
           </button>
         )}
       </div>
+
+      {/* Floating CAD Wall Alignment Pill (Filo SX | Centro | Filo DX) */}
+      {activeTool === 'wall' && (
+        <div
+          className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-md backdrop-blur-[2px]"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <span className="text-[10px] uppercase tracking-wider text-ink-muted">Filo:</span>
+          <div className="inline-flex rounded-sm border border-canvas-borderStrong bg-canvas-bg p-0.5">
+            {(
+              [
+                ['left', 'Filo SX'],
+                ['center', 'Centro'],
+                ['right', 'Filo DX'],
+              ] as const
+            ).map(([mode, label]: readonly [WallDrawAlignment, string]) => {
+              const active = wallDrawAlignment === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setWallDrawAlignment(mode)}
+                  className={`rounded-sm px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    active
+                      ? 'bg-[#EA580C] text-white shadow-xs'
+                      : 'text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="hidden sm:inline text-canvas-borderStrong">|</span>
+          <span className="hidden sm:inline text-[10px] text-ink-muted">
+            Tab cambia filo · Shift libera angolo · Alt disattiva snap · Esc termina
+          </span>
+        </div>
+      )}
 
       {/* Floating CAD keyboard length input pill while drawing walls */}
       {activeTool === 'wall' && wallAnchor && (
@@ -2503,6 +2684,10 @@ export function Canvas2D() {
           }
         }}
         onDblClick={() => {
+          if (activeTool === 'wall' && wallAnchor) {
+            resetWallChain();
+            return;
+          }
           if (
             activeTool === 'mep_route' &&
             draft.mepRouteMode === 'polyline' &&
@@ -2862,7 +3047,8 @@ export function Canvas2D() {
         <Layer visible={structureLayer.visible} opacity={structureLayer.opacity}>
           {visibleWalls.map((wall) => {
             const isSelected = selection?.kind === 'wall' && selection.id === wall.id;
-            const poly = getWallPolygon(wall);
+            const join: WallJoinResult | undefined = wallJoins.get(wall.id);
+            const poly = join ? join.polygon : getWallPolygon(wall);
             const flatPoly = poly.flatMap((p) => [p.x, p.y]);
             const len = wallLength(wall);
             const mid = wallMidpoint(wall);
@@ -2871,6 +3057,7 @@ export function Canvas2D() {
 
             const isCompDemolish = phaseView === 'comparative' && wall.phase === 'demolish';
             const isCompNew = phaseView === 'comparative' && wall.phase === 'new';
+            const wallEffPhase = resolveConstructionPhase(wall.phase);
             const wallFill = isCompDemolish
               ? '#FACC15'
               : isCompNew
@@ -2885,15 +3072,18 @@ export function Canvas2D() {
                 : isCompNew
                   ? '#991B1B'
                   : '#1E1F1D';
+            const strokeW = (isSelected ? 2.4 : isCompDemolish || isCompNew ? 1.5 : 1) / camera.scale;
 
             return (
               <Group key={wall.id}>
+                {/* Filled mitered / T-joined footprint polygon (click/context hit area) */}
                 <Line
                   points={flatPoly}
                   closed
                   fill={wallFill}
-                  stroke={wallStroke}
-                  strokeWidth={(isSelected ? 2.4 : isCompDemolish || isCompNew ? 1.5 : 1) / camera.scale}
+                  stroke={isSelected ? wallStroke : undefined}
+                  strokeWidth={isSelected ? strokeW : 0}
+                  strokeEnabled={isSelected}
                   perfectDrawEnabled={false}
                   shadowForStrokeEnabled={false}
                   onClick={(e) => {
@@ -2906,6 +3096,107 @@ export function Canvas2D() {
                     openCanvasContextMenu(e, { kind: 'wall', id: wall.id });
                   }}
                 />
+
+                {/* Architectural perimeter outline omitting internal L-miter bisectors & fused T-mouth seams */}
+                {!isSelected && (
+                  <Shape
+                    listening={false}
+                    perfectDrawEnabled={false}
+                    shadowForStrokeEnabled={false}
+                    sceneFunc={(ctx) => {
+                      ctx.save();
+                      ctx.strokeStyle = wallStroke;
+                      ctx.lineWidth = strokeW;
+                      ctx.lineCap = 'square';
+                      ctx.beginPath();
+
+                      if (!join || len < 1e-3) {
+                        const p0 = poly[0];
+                        if (p0) {
+                          ctx.moveTo(p0.x, p0.y);
+                          for (let i = 1; i < poly.length; i++) {
+                            ctx.lineTo(poly[i]!.x, poly[i]!.y);
+                          }
+                          ctx.closePath();
+                        }
+                      } else {
+                        const ux = (wall.end.x - wall.start.x) / len;
+                        const uy = (wall.end.y - wall.start.y) / len;
+                        const nAx = -uy;
+                        const nAy = ux;
+                        const halfT = wall.thickness / 2;
+
+                        const drawFaceWithBreaks = (
+                          sStart: number,
+                          sEnd: number,
+                          sideSign: 1 | -1,
+                          breaks: typeof join.sideABreaks,
+                        ) => {
+                          const ptAt = (s: number) => ({
+                            x: wall.start.x + ux * s + nAx * halfT * sideSign,
+                            y: wall.start.y + uy * s + nAy * halfT * sideSign,
+                          });
+                          const activeBreaks = breaks
+                            .filter((b) =>
+                              phaseView === 'comparative'
+                                ? b.branchPhase === wallEffPhase
+                                : b.branchType === wall.type,
+                            )
+                            .map((b) => [Math.max(sStart, b.s0), Math.min(sEnd, b.s1)] as [number, number])
+                            .filter(([a, b]) => b - a > 0.5)
+                            .sort((a, b) => a[0] - b[0]);
+
+                          let cur = sStart;
+                          for (const [b0, b1] of activeBreaks) {
+                            if (b0 > cur + 0.25) {
+                              const pA = ptAt(cur);
+                              const pB = ptAt(b0);
+                              ctx.moveTo(pA.x, pA.y);
+                              ctx.lineTo(pB.x, pB.y);
+                            }
+                            cur = Math.max(cur, b1);
+                          }
+                          if (sEnd > cur + 0.25) {
+                            const pA = ptAt(cur);
+                            const pB = ptAt(sEnd);
+                            ctx.moveTo(pA.x, pA.y);
+                            ctx.lineTo(pB.x, pB.y);
+                          }
+                        };
+
+                        drawFaceWithBreaks(join.start.sideA, join.end.sideA, 1, join.sideABreaks);
+                        drawFaceWithBreaks(join.start.sideB, join.end.sideB, -1, join.sideBBreaks);
+
+                        // End caps: only stroke unjoined free ends (omit internal miter bisector & T-contact seam)
+                        if (!join.start.joined) {
+                          ctx.moveTo(join.edgeA[0].x, join.edgeA[0].y);
+                          ctx.lineTo(join.edgeB[0].x, join.edgeB[0].y);
+                        } else if (join.start.beveled && join.start.bevelPoint) {
+                          // Draw only the flat outer bevel cap segment for clamped acute corners
+                          const distA = distance2D(join.edgeA[0], join.start.bevelPoint);
+                          const distB = distance2D(join.edgeB[0], join.start.bevelPoint);
+                          const outerPt = distA <= distB ? join.edgeA[0] : join.edgeB[0];
+                          ctx.moveTo(outerPt.x, outerPt.y);
+                          ctx.lineTo(join.start.bevelPoint.x, join.start.bevelPoint.y);
+                        }
+
+                        if (!join.end.joined) {
+                          ctx.moveTo(join.edgeA[1].x, join.edgeA[1].y);
+                          ctx.lineTo(join.edgeB[1].x, join.edgeB[1].y);
+                        } else if (join.end.beveled && join.end.bevelPoint) {
+                          const distA = distance2D(join.edgeA[1], join.end.bevelPoint);
+                          const distB = distance2D(join.edgeB[1], join.end.bevelPoint);
+                          const outerPt = distA <= distB ? join.edgeA[1] : join.edgeB[1];
+                          ctx.moveTo(outerPt.x, outerPt.y);
+                          ctx.lineTo(join.end.bevelPoint.x, join.end.bevelPoint.y);
+                        }
+                      }
+
+                      ctx.stroke();
+                      ctx.restore();
+                    }}
+                  />
+                )}
 
                 {/* Diagonal / cross hatch overlay for Gialli & Rossi comparative mode */}
                 {(isCompDemolish || isCompNew) && len >= 6 && (
@@ -3701,52 +3992,131 @@ export function Canvas2D() {
 
         {/* Layer 5: Live Drafting Previews, Snap Markers, Calibration & Ruler */}
         <Layer listening={false}>
-          {/* Live Wall Preview */}
-          {activeTool === 'wall' && wallAnchor && activeWallPreviewEnd && (
+          {/* Live Wall Preview (with reference-edge highlight & live cm / ° callout) */}
+          {activeTool === 'wall' && wallAnchor && activeWallPreviewEnd && (() => {
+            const previewLen = distance2D(wallAnchor, activeWallPreviewEnd);
+            const previewAngle = Math.round(
+              ((wallAngleDeg({ start: wallAnchor, end: activeWallPreviewEnd }) % 360) + 360) % 360,
+            );
+            const centerSeg = computeWallCenterlineFromRef(
+              wallAnchor,
+              activeWallPreviewEnd,
+              draft.wallThicknessCm,
+              wallDrawAlignment,
+            );
+            const previewPoly = getWallPolygon({
+              id: '_preview',
+              start: centerSeg.start,
+              end: centerSeg.end,
+              thickness: draft.wallThicknessCm,
+              height: draft.wallHeightCm,
+              type: draft.wallType,
+            });
+            const flatPreviewPoly = previewPoly.flatMap((p) => [p.x, p.y]);
+            const alignTag =
+              wallDrawAlignment === 'left'
+                ? 'SX'
+                : wallDrawAlignment === 'right'
+                  ? 'DX'
+                  : 'C';
+            const midX = (wallAnchor.x + activeWallPreviewEnd.x) / 2;
+            const midY = (wallAnchor.y + activeWallPreviewEnd.y) / 2;
+            const calloutText = `${Math.round(previewLen)} cm · ${previewAngle}° · ${alignTag}`;
+            const badgeW = (calloutText.length * 6.8 + 14) / camera.scale;
+            const badgeH = 18 / camera.scale;
+
+            return (
+              <Group>
+                {previewLen >= 1 && (
+                  <Line
+                    points={flatPreviewPoly}
+                    closed
+                    fill="rgba(2, 132, 199, 0.22)"
+                    stroke="#0284C7"
+                    strokeWidth={1.2 / camera.scale}
+                  />
+                )}
+                {/* Centerline dashed guide when tracing an offset edge */}
+                {wallDrawAlignment !== 'center' && previewLen >= 1 && (
+                  <Line
+                    points={[
+                      centerSeg.start.x,
+                      centerSeg.start.y,
+                      centerSeg.end.x,
+                      centerSeg.end.y,
+                    ]}
+                    stroke="#0284C7"
+                    strokeWidth={1 / camera.scale}
+                    dash={[5 / camera.scale, 4 / camera.scale]}
+                    opacity={0.7}
+                  />
+                )}
+                {/* Active reference edge highlighted in terracotta (#EA580C) */}
+                <Line
+                  points={[
+                    wallAnchor.x,
+                    wallAnchor.y,
+                    activeWallPreviewEnd.x,
+                    activeWallPreviewEnd.y,
+                  ]}
+                  stroke="#EA580C"
+                  strokeWidth={2.2 / camera.scale}
+                />
+                <Circle
+                  x={wallAnchor.x}
+                  y={wallAnchor.y}
+                  radius={4 / camera.scale}
+                  fill="#EA580C"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.2 / camera.scale}
+                />
+                <Group x={midX} y={midY - 20 / camera.scale}>
+                  <Rect
+                    x={-badgeW / 2}
+                    y={-badgeH / 2}
+                    width={badgeW}
+                    height={badgeH}
+                    cornerRadius={3 / camera.scale}
+                    fill="rgba(255, 255, 255, 0.94)"
+                    stroke="#EA580C"
+                    strokeWidth={1 / camera.scale}
+                  />
+                  <Text
+                    x={-badgeW / 2}
+                    y={-badgeH / 2 + 3.5 / camera.scale}
+                    width={badgeW}
+                    align="center"
+                    text={calloutText}
+                    fontSize={11 / camera.scale}
+                    fontFamily="JetBrains Mono, Consolas, monospace"
+                    fontStyle="bold"
+                    fill="#1E1F1D"
+                  />
+                </Group>
+              </Group>
+            );
+          })()}
+
+          {/* OSNAP Alignment Tracking Guide Lines */}
+          {activeTool === 'wall' && wallSnapResult && wallSnapResult.guides.length > 0 && (
             <Group>
-              <Line
-                points={[
-                  wallAnchor.x,
-                  wallAnchor.y,
-                  activeWallPreviewEnd.x,
-                  activeWallPreviewEnd.y,
-                ]}
-                stroke="#0284C7"
-                strokeWidth={draft.wallThicknessCm}
-                opacity={0.32}
-                lineCap="butt"
-              />
-              <Line
-                points={[
-                  wallAnchor.x,
-                  wallAnchor.y,
-                  activeWallPreviewEnd.x,
-                  activeWallPreviewEnd.y,
-                ]}
-                stroke="#0284C7"
-                strokeWidth={1.6 / camera.scale}
-                dash={[6 / camera.scale, 4 / camera.scale]}
-              />
-              <Circle
-                x={wallAnchor.x}
-                y={wallAnchor.y}
-                radius={4 / camera.scale}
-                fill="#0284C7"
-              />
-              <Text
-                x={(wallAnchor.x + activeWallPreviewEnd.x) / 2}
-                y={(wallAnchor.y + activeWallPreviewEnd.y) / 2 - 18 / camera.scale}
-                text={`${formatLength(
-                  distance2D(wallAnchor, activeWallPreviewEnd),
-                  unit,
-                )} · ${Math.round(
-                  wallAngleDeg({ start: wallAnchor, end: activeWallPreviewEnd }),
-                )}°`}
-                fontSize={12 / camera.scale}
-                fontFamily="JetBrains Mono, Consolas, monospace"
-                fontStyle="bold"
-                fill="#0284C7"
-              />
+              {wallSnapResult.guides.map((g, idx) => (
+                <Group key={`${g.axis}-${idx}`}>
+                  <Line
+                    points={[g.from.x, g.from.y, g.to.x, g.to.y]}
+                    stroke="#EA580C"
+                    strokeWidth={1.1 / camera.scale}
+                    dash={[5 / camera.scale, 4 / camera.scale]}
+                    opacity={0.85}
+                  />
+                  <Circle
+                    x={g.from.x}
+                    y={g.from.y}
+                    radius={3 / camera.scale}
+                    fill="#EA580C"
+                  />
+                </Group>
+              ))}
             </Group>
           )}
 
@@ -4205,43 +4575,126 @@ export function Canvas2D() {
               </Group>
             )}
 
-          {/* Magnetic Snap Cursor Indicator */}
-          {activeTool !== 'select' && hoverPoint && (
-            <Group x={hoverPoint.x} y={hoverPoint.y}>
-              {hoverSnapKind === 'endpoint' && (
-                <Rect
-                  x={-5 / camera.scale}
-                  y={-5 / camera.scale}
-                  width={10 / camera.scale}
-                  height={10 / camera.scale}
-                  stroke="#0284C7"
-                  strokeWidth={2 / camera.scale}
-                  fill="rgba(2, 132, 199, 0.15)"
-                />
-              )}
-              {hoverSnapKind === 'midpoint' && (
-                <Circle
-                  radius={5.5 / camera.scale}
-                  stroke="#15803D"
-                  strokeWidth={2 / camera.scale}
-                />
-              )}
-              {(hoverSnapKind === 'grid' || hoverSnapKind === 'ortho') && (
-                <>
-                  <Line
-                    points={[-6 / camera.scale, 0, 6 / camera.scale, 0]}
-                    stroke="#1E1F1D"
-                    strokeWidth={1.2 / camera.scale}
+          {/* Magnetic OSNAP Cursor Indicator (fixed screen-pixel markers + micro-label) */}
+          {activeTool !== 'select' && hoverPoint && (() => {
+            const inv = 1 / camera.scale;
+            const snapBadge =
+              activeTool === 'wall' && wallSnapResult?.label ? wallSnapResult.label : null;
+            return (
+              <Group x={hoverPoint.x} y={hoverPoint.y}>
+                {(hoverSnapKind === 'corner' || hoverSnapKind === 'endpoint') && (
+                  <Rect
+                    x={-5 * inv}
+                    y={-5 * inv}
+                    width={10 * inv}
+                    height={10 * inv}
+                    stroke={hoverSnapKind === 'corner' ? '#EA580C' : '#0284C7'}
+                    strokeWidth={2 * inv}
+                    fill={
+                      hoverSnapKind === 'corner'
+                        ? 'rgba(234, 88, 12, 0.18)'
+                        : 'rgba(2, 132, 199, 0.16)'
+                    }
                   />
+                )}
+                {hoverSnapKind === 'perpendicular' && (
+                  <>
+                    <Line
+                      points={[-6 * inv, 4 * inv, 6 * inv, 4 * inv]}
+                      stroke="#0284C7"
+                      strokeWidth={2 * inv}
+                    />
+                    <Line
+                      points={[0, 4 * inv, 0, -6 * inv]}
+                      stroke="#0284C7"
+                      strokeWidth={2 * inv}
+                    />
+                  </>
+                )}
+                {hoverSnapKind === 'intersection' && (
+                  <>
+                    <Line
+                      points={[-5 * inv, -5 * inv, 5 * inv, 5 * inv]}
+                      stroke="#EA580C"
+                      strokeWidth={2 * inv}
+                    />
+                    <Line
+                      points={[5 * inv, -5 * inv, -5 * inv, 5 * inv]}
+                      stroke="#EA580C"
+                      strokeWidth={2 * inv}
+                    />
+                  </>
+                )}
+                {hoverSnapKind === 'midpoint' && (
                   <Line
-                    points={[0, -6 / camera.scale, 0, 6 / camera.scale]}
-                    stroke="#1E1F1D"
-                    strokeWidth={1.2 / camera.scale}
+                    points={[0, -6 * inv, 5.5 * inv, 4.5 * inv, -5.5 * inv, 4.5 * inv]}
+                    closed
+                    stroke="#15803D"
+                    strokeWidth={2 * inv}
+                    fill="rgba(21, 128, 61, 0.16)"
                   />
-                </>
-              )}
-            </Group>
-          )}
+                )}
+                {hoverSnapKind === 'on_wall' && (
+                  <Line
+                    points={[0, -5.5 * inv, 5.5 * inv, 0, 0, 5.5 * inv, -5.5 * inv, 0]}
+                    closed
+                    stroke="#0284C7"
+                    strokeWidth={1.8 * inv}
+                    fill="rgba(2, 132, 199, 0.14)"
+                  />
+                )}
+                {hoverSnapKind === 'tracking' && (
+                  <>
+                    <Line
+                      points={[-6 * inv, 0, 6 * inv, 0]}
+                      stroke="#EA580C"
+                      strokeWidth={1.6 * inv}
+                    />
+                    <Line
+                      points={[0, -6 * inv, 0, 6 * inv]}
+                      stroke="#EA580C"
+                      strokeWidth={1.6 * inv}
+                    />
+                  </>
+                )}
+                {(hoverSnapKind === 'grid' || hoverSnapKind === 'ortho') && (
+                  <>
+                    <Line
+                      points={[-6 * inv, 0, 6 * inv, 0]}
+                      stroke="#1E1F1D"
+                      strokeWidth={1.2 * inv}
+                    />
+                    <Line
+                      points={[0, -6 * inv, 0, 6 * inv]}
+                      stroke="#1E1F1D"
+                      strokeWidth={1.2 * inv}
+                    />
+                  </>
+                )}
+                {snapBadge && (
+                  <Group x={9 * inv} y={-14 * inv}>
+                    <Rect
+                      x={0}
+                      y={0}
+                      width={(snapBadge.length * 5.8 + 8) * inv}
+                      height={14 * inv}
+                      cornerRadius={2 * inv}
+                      fill="rgba(30, 31, 29, 0.88)"
+                    />
+                    <Text
+                      x={4 * inv}
+                      y={2.5 * inv}
+                      text={snapBadge}
+                      fontSize={9.5 * inv}
+                      fontFamily="JetBrains Mono, Consolas, monospace"
+                      fontStyle="bold"
+                      fill="#FFFFFF"
+                    />
+                  </Group>
+                )}
+              </Group>
+            );
+          })()}
         </Layer>
 
         {/* Layer 5b: Architectural Auto-Dimension Chains (CATENE toggle) */}

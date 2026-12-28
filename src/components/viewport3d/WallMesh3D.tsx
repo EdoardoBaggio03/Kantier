@@ -11,6 +11,7 @@ import {
   getWallTransform3D,
   hasPerFaceWallFinish,
 } from '@/engine/wallExtrusion';
+import type { WallJoinResult } from '@/engine/wallJoins';
 import {
   getPbrMaterialSpec,
   getWallFaceFinishPbrSpec,
@@ -773,6 +774,7 @@ export interface WallMesh3DProps {
   wall: Wall;
   openings: Opening[];
   virtualCutouts?: Opening[];
+  wallJoin?: WallJoinResult;
   phaseView: PhaseViewMode;
   selectedWall: boolean;
   selectedOpeningId: string | null;
@@ -788,6 +790,7 @@ export const WallMesh3D = memo(function WallMesh3D({
   wall,
   openings,
   virtualCutouts,
+  wallJoin,
   phaseView,
   selectedWall,
   selectedOpeningId,
@@ -822,8 +825,8 @@ export const WallMesh3D = memo(function WallMesh3D({
   const hasFaceFinishes = hasPerFaceWallFinish(wall);
 
   const geometry = useMemo(
-    () => buildWallGeometry(wall, geometryOpenings, hasFaceFinishes),
-    [wall, geometryOpenings, hasFaceFinishes],
+    () => buildWallGeometry(wall, geometryOpenings, hasFaceFinishes, wallJoin),
+    [wall, geometryOpenings, hasFaceFinishes, wallJoin],
   );
 
   const edgesGeometry = useMemo(

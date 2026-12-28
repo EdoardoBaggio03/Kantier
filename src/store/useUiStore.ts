@@ -18,6 +18,7 @@ import type {
   SnapKind,
   SnapSettings,
   ViewMode,
+  WallDrawAlignment,
 } from '@/types/tools';
 
 export interface CalibrationSegment {
@@ -81,6 +82,7 @@ export interface UiStore {
 
   snap: SnapSettings;
   draft: DraftToolSettings;
+  wallDrawAlignment: WallDrawAlignment;
 
   // Live 2D viewport feedback
   cursorWorldCm: Point2D | null;
@@ -181,6 +183,8 @@ export interface UiStore {
 
   updateSnap: (patch: Partial<SnapSettings>) => void;
   updateDraft: (patch: Partial<DraftToolSettings>) => void;
+  setWallDrawAlignment: (alignment: WallDrawAlignment) => void;
+  cycleWallDrawAlignment: () => void;
 
   setCursorFeedback: (point: Point2D | null, snapKind: SnapKind) => void;
   setCursorInCanvas2D: (inside: boolean) => void;
@@ -266,6 +270,27 @@ const DYNAMIC_RULERS_STORAGE_KEY = 'kantier.showDynamicRulers';
 const AUTO_DIMENSIONS_STORAGE_KEY = 'kantier.showAutoDimensions';
 const SITE_NOTES_STORAGE_KEY = 'kantier.showSiteNotes';
 const OPENING_CODES_STORAGE_KEY = 'kantier.showOpeningCodes';
+const WALL_DRAW_ALIGNMENT_STORAGE_KEY = 'kantier.wallDrawAlignment';
+
+function readSavedWallDrawAlignment(): WallDrawAlignment {
+  if (typeof window === 'undefined') return 'center';
+  try {
+    const raw = window.localStorage.getItem(WALL_DRAW_ALIGNMENT_STORAGE_KEY);
+    if (raw === 'left' || raw === 'center' || raw === 'right') return raw;
+    return 'center';
+  } catch {
+    return 'center';
+  }
+}
+
+function persistWallDrawAlignment(alignment: WallDrawAlignment): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WALL_DRAW_ALIGNMENT_STORAGE_KEY, alignment);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 function readSavedBool(key: string, defaultVal: boolean): boolean {
   if (typeof window === 'undefined') return defaultVal;
@@ -350,6 +375,8 @@ export const useUiStore = create<UiStore>((set) => ({
     furnitureHeightCm: 82,
     furnitureZCm: 0,
   },
+
+  wallDrawAlignment: readSavedWallDrawAlignment(),
 
   cursorWorldCm: null,
   cursorInCanvas2D: false,
@@ -472,6 +499,24 @@ export const useUiStore = create<UiStore>((set) => ({
         draft: { ...state.draft, ...patch },
         ...(presetChanged ? { placementRotation: 0 } : {}),
       };
+    }),
+
+  setWallDrawAlignment: (wallDrawAlignment) => {
+    persistWallDrawAlignment(wallDrawAlignment);
+    set({ wallDrawAlignment });
+  },
+
+  cycleWallDrawAlignment: () =>
+    set((state) => {
+      // Filo SX -> Centro -> Filo DX -> Filo SX
+      const next: WallDrawAlignment =
+        state.wallDrawAlignment === 'left'
+          ? 'center'
+          : state.wallDrawAlignment === 'center'
+            ? 'right'
+            : 'left';
+      persistWallDrawAlignment(next);
+      return { wallDrawAlignment: next };
     }),
 
   setCursorFeedback: (cursorWorldCm, activeSnapKind) =>

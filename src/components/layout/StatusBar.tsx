@@ -20,9 +20,14 @@ import { useUpdaterStore } from '@/services/updater';
 import type { SnapKind } from '@/types/tools';
 
 const SNAP_KIND_LABELS: Record<SnapKind, string> = {
-  endpoint: 'Vertice',
-  midpoint: 'Punto medio',
-  ortho: 'Orto 45°/90°',
+  corner: 'Spigolo',
+  endpoint: 'Spigolo',
+  perpendicular: '90° Perp.',
+  intersection: 'Intersez.',
+  midpoint: 'Centro',
+  on_wall: 'Filo Muro',
+  tracking: 'Allin.',
+  ortho: 'Orto 90°/45°',
   grid: 'Griglia',
   wall: 'Muro',
   none: 'Libero',
