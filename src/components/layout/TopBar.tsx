@@ -296,9 +296,9 @@ export function TopBar() {
   };
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-canvas-border bg-canvas-surface px-2.5 select-none">
+    <header className="relative z-40 flex h-11 w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-1.5 border-b border-canvas-border bg-canvas-surface px-2 select-none">
       {/* Left: Brand + Project Name + File Actions */}
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex min-w-0 items-center gap-1">
         <div className="flex items-center gap-1.5 pr-1.5 border-r border-canvas-border shrink-0">
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -318,12 +318,12 @@ export function TopBar() {
         </div>
 
         {/* Configuration / Variant Selector Dropdown */}
-        <div ref={configMenuRef} className="relative">
+        <div ref={configMenuRef} className="relative min-w-0 shrink">
           <button
             type="button"
             onClick={() => setConfigMenuOpen(!configMenuOpen)}
             title="Gestisci configurazioni e varianti di progetto (salvate in IndexedDB)"
-            className="flex items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors max-w-[130px] 2xl:max-w-[175px]"
+            className="flex w-full min-w-[64px] max-w-[108px] xl:max-w-[128px] 2xl:max-w-[145px] min-[1860px]:max-w-[175px] items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors"
           >
             <Layers className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
             <span className="truncate">
@@ -475,10 +475,10 @@ export function TopBar() {
           value={projectName}
           onChange={(e) => setProjectName(e.target.value)}
           aria-label="Nome progetto"
-          className="hidden 2xl:block w-36 truncate rounded-sm border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-primary hover:border-canvas-border focus:border-ink-primary focus:bg-canvas-bg focus:outline-none"
+          className="hidden min-[2150px]:block w-36 shrink-0 truncate rounded-sm border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-primary hover:border-canvas-border focus:border-ink-primary focus:bg-canvas-bg focus:outline-none"
         />
 
-        <div className="h-4 w-px bg-canvas-border mx-0.5" />
+        <div className="h-4 w-px bg-canvas-border mx-0.5 shrink-0" />
 
         <div className="flex items-center gap-0.5 shrink-0">
           <button
@@ -488,7 +488,7 @@ export function TopBar() {
             className="flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary transition-colors"
           >
             <FilePlus2 className="h-3.5 w-3.5" />
-            <span className="hidden 2xl:inline">Nuovo</span>
+            <span className="hidden min-[2150px]:inline">Nuovo</span>
           </button>
           <button
             type="button"
@@ -497,7 +497,7 @@ export function TopBar() {
             className="flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary transition-colors"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            <span className="hidden 2xl:inline">Apri</span>
+            <span className="hidden min-[2150px]:inline">Apri</span>
           </button>
           <button
             type="button"
@@ -506,7 +506,7 @@ export function TopBar() {
             className="flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary transition-colors"
           >
             <Save className="h-3.5 w-3.5" />
-            <span className="hidden 2xl:inline">Esporta</span>
+            <span className="hidden min-[2150px]:inline">Esporta</span>
           </button>
           {activeTab === 'project' && viewMode !== '3d' && (
             <div className="ml-0.5">
@@ -549,7 +549,7 @@ export function TopBar() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`px-2 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+              className={`px-1.5 xl:px-2 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-canvas-surface text-ink-primary shadow-sm'
                   : 'text-ink-secondary hover:text-ink-primary'
@@ -557,8 +557,8 @@ export function TopBar() {
             >
               {tab.shortLabel ? (
                 <>
-                  <span className="2xl:hidden">{tab.shortLabel}</span>
-                  <span className="hidden 2xl:inline">{tab.label}</span>
+                  <span className="min-[1860px]:hidden">{tab.shortLabel}</span>
+                  <span className="hidden min-[1860px]:inline">{tab.label}</span>
                 </>
               ) : (
                 tab.label
@@ -569,11 +569,11 @@ export function TopBar() {
       </nav>
 
       {/* Right: Floor Selector + Quick X-Ray Toggle + View Mode Switcher */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 min-[1440px]:gap-1.5 shrink-0">
         {floors.length > 1 && (
           <div
             aria-label="Selezione piano attivo"
-            className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
+            className="flex shrink-0 items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
           >
             {floors.map((fl) => {
               const active = fl.id === activeFloorId;
@@ -583,7 +583,7 @@ export function TopBar() {
                   type="button"
                   onClick={() => setActiveFloorId(fl.id)}
                   title={`${fl.name} (quota +${(fl.elevationCm / 100).toFixed(2)} m)`}
-                  className={`px-2 py-1 text-[11px] font-medium rounded-sm transition-colors whitespace-nowrap ${
+                  className={`max-w-[78px] xl:max-w-[96px] truncate px-1.5 py-1 text-[11px] font-medium rounded-sm transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-canvas-surface text-ink-primary shadow-sm font-semibold'
                       : 'text-ink-secondary hover:text-ink-primary'
@@ -600,7 +600,7 @@ export function TopBar() {
           <div
             role="group"
             aria-label="Vista fase lavori (Gialli e Rossi)"
-            className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
+            className="flex shrink-0 items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
           >
             {PHASE_VIEW_OPTIONS.map((opt) => {
               const active = phaseView === opt.id;
@@ -636,10 +636,10 @@ export function TopBar() {
             type="button"
             onClick={() => setExportDrawingsModalOpen(true)}
             title="Esporta tavole ufficiali: PDF in scala reale, Fascicolo per mestiere (5 tavole) e DXF AutoCAD"
-            className="flex items-center gap-1 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
+            className="flex shrink-0 items-center gap-1 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
           >
             <FileOutput className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Tavole</span>
+            <span className="hidden 2xl:inline">Tavole</span>
           </button>
         )}
 
@@ -650,7 +650,7 @@ export function TopBar() {
             type="button"
             onClick={enterPresentationMode}
             title="Modalità Presentazione Cliente a tutto schermo (sola lettura)"
-            className="flex items-center gap-1 rounded-sm border border-ink-primary bg-ink-primary px-2 py-1 text-xs font-medium text-white hover:bg-layer-structure transition-colors whitespace-nowrap"
+            className="flex shrink-0 items-center gap-1 rounded-sm border border-ink-primary bg-ink-primary px-2 py-1 text-xs font-medium text-white hover:bg-layer-structure transition-colors whitespace-nowrap"
           >
             <Presentation className="h-3.5 w-3.5" />
             <span className="hidden 2xl:inline">Presenta</span>
@@ -662,10 +662,10 @@ export function TopBar() {
             type="button"
             onClick={() => setAutoMepModalOpen(true)}
             title="Posiziona automaticamente impianti MEP in base agli arredi"
-            className="flex items-center gap-1 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
+            className="flex shrink-0 items-center gap-1 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
           >
             <Wand2 className="h-3.5 w-3.5" />
-            <span className="hidden 2xl:inline">Auto-impianti</span>
+            <span className="hidden min-[1860px]:inline">Auto-impianti</span>
           </button>
         )}
 
@@ -674,18 +674,22 @@ export function TopBar() {
             type="button"
             onClick={() => setXrayEnabled(!xrayEnabled)}
             title="Attiva/Disattiva vista Raggi X 3D"
-            className={`flex items-center gap-1 rounded-sm border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`flex shrink-0 items-center gap-1 rounded-sm border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
               xrayEnabled
                 ? 'border-ink-primary bg-ink-primary text-white'
                 : 'border-canvas-border bg-canvas-bg text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary'
             }`}
           >
             <ScanEye className="h-3.5 w-3.5" />
-            <span className="hidden 2xl:inline">Raggi X</span>
+            <span className="hidden min-[1860px]:inline">Raggi X</span>
           </button>
         )}
 
-        <div className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border">
+        <div
+          role="group"
+          aria-label="Modalità vista 2D e 3D"
+          className="flex shrink-0 items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
+        >
           {VIEW_MODES.map((vm) => {
             const Icon = vm.icon;
             const active = viewMode === vm.id;
@@ -698,13 +702,13 @@ export function TopBar() {
                   if (activeTab !== 'project') setActiveTab('project');
                 }}
                 title={`Vista ${vm.label}`}
-                className={`flex items-center gap-1 px-2 py-1 text-xs font-mono font-medium rounded-sm transition-colors ${
+                className={`flex shrink-0 items-center gap-1 px-2 py-1 text-xs font-mono font-medium rounded-sm transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-ink-primary text-white'
                     : 'text-ink-secondary hover:text-ink-primary'
                 }`}
               >
-                <Icon className="h-3 w-3" />
+                <Icon className="h-3 w-3 shrink-0" />
                 <span>{vm.label}</span>
               </button>
             );
@@ -715,7 +719,7 @@ export function TopBar() {
           type="button"
           onClick={() => setShortcutsModalOpen(true)}
           title="Scorciatoie da tastiera (?)"
-          className="rounded-sm border border-canvas-border bg-canvas-bg p-1.5 text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary transition-colors"
+          className="shrink-0 rounded-sm border border-canvas-border bg-canvas-bg p-1.5 text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary transition-colors"
         >
           <HelpCircle className="h-3.5 w-3.5" />
         </button>

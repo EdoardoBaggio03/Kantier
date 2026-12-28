@@ -92,7 +92,7 @@ export function SiteNotesPopover() {
   };
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -106,7 +106,7 @@ export function SiteNotesPopover() {
         }`}
       >
         <MapPin className="h-3.5 w-3.5" />
-        <span className="hidden xl:inline">Note</span>
+        <span className="hidden 2xl:inline">Note</span>
         {openCount > 0 && (
           <span
             className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums ${

@@ -267,7 +267,7 @@ export function UnderlayPopover() {
   const heightM = underlay ? (underlay.heightPx * underlay.cmPerPx) / 100 : 0;
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative shrink-0">
       <input
         ref={fileInputRef}
         type="file"
@@ -292,7 +292,7 @@ export function UnderlayPopover() {
         }`}
       >
         <ImagePlus className="h-3.5 w-3.5" />
-        <span className="hidden 2xl:inline">Sottofondo</span>
+        <span className="hidden min-[1860px]:inline">Sottofondo</span>
         {underlay && (
           <span
             className={`h-1.5 w-1.5 rounded-full ${
@@ -309,7 +309,7 @@ export function UnderlayPopover() {
       </button>
 
       {open && (
-        <div className="absolute right-0 xl:left-0 xl:right-auto top-full z-50 mt-1 w-72 rounded-sm border border-canvas-borderStrong bg-canvas-surface shadow-lg">
+        <div className="absolute left-0 top-full z-50 mt-1 w-72 rounded-sm border border-canvas-borderStrong bg-canvas-surface shadow-lg">
           <div className="flex items-center justify-between border-b border-canvas-border bg-canvas-panel px-3 py-2">
             <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink-primary">
               Sottofondo · {liveFloor.name}
