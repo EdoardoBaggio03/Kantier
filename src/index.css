@@ -77,4 +77,10 @@
   body.kantier-printing-sheet .kantier-no-print {
     display: none !important;
   }
+
+  body.kantier-printing-sheet .kantier-print-sheet .kantier-print-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+  }
 }

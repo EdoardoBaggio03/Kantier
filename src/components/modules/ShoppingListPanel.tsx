@@ -18,7 +18,7 @@ import {
   SHOPPING_STATUS_LABELS,
   type ShoppingListEntry,
 } from '@/engine/shoppingList';
-import { sanitizeFileName, saveCsvFile } from '@/services/fileIO';
+import { openExternalUrl, sanitizeFileName, saveCsvFile } from '@/services/fileIO';
 import type { ShoppingStatus } from '@/types/project';
 
 const STATUSES: ShoppingStatus[] = ['proposed', 'approved', 'ordered', 'delivered'];
@@ -270,7 +270,7 @@ export function ShoppingListPanel() {
       </div>
 
       {/* Table */}
-      <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">
+      <div className="kantier-print-scroll flex-1 overflow-y-auto px-6 py-4 space-y-3">
         {filteredEntries.length === 0 ? (
           <div className="mx-auto mt-10 max-w-md border border-canvas-border bg-canvas-surface p-6 text-center text-xs text-ink-secondary">
             {includeUnassigned
@@ -316,6 +316,11 @@ export function ShoppingListPanel() {
                               href={g.url}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(ev) => {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                openExternalUrl(g.url);
+                              }}
                               title={g.url}
                               className="inline-flex rounded-sm p-1 text-sky-700 hover:bg-sky-50"
                             >
@@ -370,6 +375,11 @@ export function ShoppingListPanel() {
                               href={e.url}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(ev) => {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                openExternalUrl(e.url);
+                              }}
                               title={e.url}
                               className="inline-flex rounded-sm p-1 text-sky-700 hover:bg-sky-50"
                             >

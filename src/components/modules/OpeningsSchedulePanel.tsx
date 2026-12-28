@@ -279,7 +279,7 @@ export function OpeningsSchedulePanel() {
       </div>
 
       {/* Table */}
-      <div className="flex-1 overflow-y-auto px-6 py-4">
+      <div className="kantier-print-scroll flex-1 overflow-y-auto px-6 py-4">
         {filteredEntries.length === 0 ? (
           <div className="mx-auto mt-10 max-w-md border border-canvas-border bg-canvas-surface p-6 text-center text-xs text-ink-secondary">
             Nessuna apertura presente per i filtri selezionati. Inserisci porte o finestre sui muri nella scheda{' '}

@@ -44,6 +44,21 @@ export type ClipboardPayload =
       lastAnchorKey: string | null;
     };
 
+export type BomSubTab = 'bom' | 'warehouse' | 'pricelist' | 'openings' | 'shopping';
+export type BomViewMode = 'internal' | 'client';
+
+const BOM_VIEW_MODE_STORAGE_KEY = 'kantier.bomViewMode';
+
+function readSavedBomViewMode(): BomViewMode {
+  try {
+    if (typeof localStorage === 'undefined') return 'internal';
+    const raw = localStorage.getItem(BOM_VIEW_MODE_STORAGE_KEY);
+    return raw === 'client' ? 'client' : 'internal';
+  } catch {
+    return 'internal';
+  }
+}
+
 export interface ContextMenuState {
   x: number;
   y: number;
@@ -74,7 +89,9 @@ export interface UiStore {
   showOpeningCodes: boolean;
   focusTargetRequest: { floorId?: string; target: SelectionTarget; seq: number } | null;
   wallElevationTarget: { floorId: string; wallId: string; side?: 'A' | 'B' } | null;
-  bomSubTab: 'bom' | 'openings' | 'shopping';
+  bomSubTab: BomSubTab;
+  bomViewMode: BomViewMode;
+  companyProfileModalOpen: boolean;
   variantCompareOpen: boolean;
 
   // Read-only Client Presentation Mode (strictly session-only, never persisted)
@@ -165,7 +182,9 @@ export interface UiStore {
   requestFocusTarget: (target: SelectionTarget, floorId?: string) => void;
   openWallElevation: (floorId: string, wallId: string, side?: 'A' | 'B') => void;
   closeWallElevation: () => void;
-  setBomSubTab: (tab: 'bom' | 'openings' | 'shopping') => void;
+  setBomSubTab: (tab: BomSubTab) => void;
+  setBomViewMode: (mode: BomViewMode) => void;
+  setCompanyProfileModalOpen: (open: boolean) => void;
   setVariantCompareOpen: (open: boolean) => void;
   enterPresentationMode: () => void;
   exitPresentationMode: () => void;
@@ -319,6 +338,8 @@ export const useUiStore = create<UiStore>((set) => ({
   focusTargetRequest: null,
   wallElevationTarget: null,
   bomSubTab: 'bom',
+  bomViewMode: readSavedBomViewMode(),
+  companyProfileModalOpen: false,
   variantCompareOpen: false,
   presentationMode: false,
   activeSavedViewId: null,
@@ -470,6 +491,18 @@ export const useUiStore = create<UiStore>((set) => ({
     set({ wallElevationTarget: { floorId, wallId, side }, contextMenu: null }),
   closeWallElevation: () => set({ wallElevationTarget: null }),
   setBomSubTab: (bomSubTab) => set({ bomSubTab }),
+  setBomViewMode: (bomViewMode) => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(BOM_VIEW_MODE_STORAGE_KEY, bomViewMode);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    set({ bomViewMode });
+  },
+  setCompanyProfileModalOpen: (companyProfileModalOpen) =>
+    set({ companyProfileModalOpen }),
   setVariantCompareOpen: (variantCompareOpen) => set({ variantCompareOpen }),
   enterPresentationMode: () =>
     set((state) => {

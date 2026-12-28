@@ -5,6 +5,24 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/**
+ * Safely opens an external HTTP/HTTPS URL in a new tab/window.
+ * Uses `window.open(..., '_blank', 'noopener,noreferrer')` without requiring extra Rust plugins.
+ */
+export function openExternalUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function sanitizeFileName(name: string): string {
   return (
     name

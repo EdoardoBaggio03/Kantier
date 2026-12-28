@@ -281,6 +281,83 @@ export interface FurnitureItem {
 
 export type PriceUnit = 'm' | 'pz' | 'mq';
 
+export type VatRate = 4 | 10 | 22;
+
+export interface PriceListEntry {
+  /** Stable code matching the item key in bom.ts / defaults.ts */
+  code: string;
+  /** Internal material cost (EUR/unit) */
+  materialCost: number;
+  /** Internal labor cost (EUR/unit) */
+  laborCost: number;
+  /** Markup percentage applied over total internal cost (e.g. 25 = +25%) */
+  markupPct: number;
+  /** Item VAT rate (4%, 10%, 22%) */
+  vatRate: VatRate;
+  /** Optional description override */
+  description?: string;
+  /** Optional unit of measure override */
+  unit?: string;
+  /** Optional waste percentage override */
+  wastePercent?: number;
+}
+
+export interface ProjectPricingConfig {
+  /** Default markup % applied to items without explicit override (default 0) */
+  defaultMarkupPct?: number;
+  /** Default project VAT rate (default 10) */
+  defaultVatRate?: VatRate;
+  /** Per-BOM-category VAT overrides (key = BomCategory) */
+  categoryVatRates?: Record<string, VatRate>;
+  /** Per-item overrides keyed by PriceListItem.key / code */
+  overrides?: Record<string, Partial<PriceListEntry>>;
+}
+
+export interface QuoteMetadata {
+  quoteNumber?: string;
+  /** ISO date string YYYY-MM-DD */
+  issueDate?: string;
+  /** Offer validity in days (default 30) */
+  validDays?: number;
+  clientName?: string;
+  clientAddress?: string;
+  clientTaxId?: string;
+  clientContact?: string;
+  siteAddress?: string;
+  notes?: string;
+}
+
+export interface WarehouseConfig {
+  /** Floor tile waste % (default 10; presets: 10% Dritta | 15% Diagonale) */
+  tileWastePct?: number;
+  /** Floor tile coverage per box in mq (default 1.44) */
+  tileBoxMq?: number;
+  /** Wall cladding tile waste % (default 12) */
+  wallTileWastePct?: number;
+  /** Wall cladding tile coverage per box in mq (default 1.20) */
+  wallTileBoxMq?: number;
+  /** Number of paint coats (default 2) */
+  paintCoats?: number;
+  /** Paint coverage per coat in mq/L (default 10) */
+  paintCoverageMqPerL?: number;
+  /** Paint waste % (default 5) */
+  paintWastePct?: number;
+  /** Paint bucket volume in liters (default 14) */
+  paintBucketL?: number;
+  /** Skirting board waste % (default 10) */
+  skirtingWastePct?: number;
+  /** Skirting board bar length in meters (default 2.4) */
+  skirtingBarM?: number;
+  /** Tile adhesive consumption in kg/mq (default 5) */
+  adhesiveKgPerMq?: number;
+  /** Tile adhesive bag weight in kg (default 25) */
+  adhesiveBagKg?: number;
+  /** Tile grout consumption in kg/mq (default 0.4) */
+  groutKgPerMq?: number;
+  /** Tile grout bag weight in kg (default 5) */
+  groutBagKg?: number;
+}
+
 export interface PriceListItem {
   id: string;
   /** Maps to MepMaterialType, MepNodeSubtype, or structure key (e.g. wall_partition, floor_screed) */
@@ -422,6 +499,12 @@ export interface KantierProject {
   siteNotes?: SiteNote[];
   /** Optional saved 3D camera viewpoints for quick navigation, batch HD snapshots & client presentations */
   savedViews?: SavedView3D[];
+  /** Optional project-level pricing overrides, dual-price markup, and differentiated VAT */
+  pricing?: ProjectPricingConfig;
+  /** Optional client/quote header metadata for PDF quotes & XPWE exports */
+  quoteMeta?: QuoteMetadata;
+  /** Optional supplier/warehouse material ordering parameters & waste factors */
+  warehouseConfig?: WarehouseConfig;
 }
 
 /** Legacy v1 single-floor shape retained solely for automatic load migration */

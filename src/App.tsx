@@ -15,6 +15,7 @@ import { BomPanel } from '@/components/modules/BomPanel';
 import { PriceListPanel } from '@/components/modules/PriceListPanel';
 import { WallElevationModal } from '@/components/modules/WallElevationModal';
 import { VariantCompareModal } from '@/components/modules/VariantCompareModal';
+import { CompanyProfileModal } from '@/components/modules/CompanyProfileModal';
 import {
   hasSavedV2Project,
   loadDefaultHouseProject,
@@ -393,6 +394,7 @@ export function App() {
       <AutoMepModal />
       <WallElevationModal />
       <VariantCompareModal />
+      <CompanyProfileModal />
       <UpdateBanner />
     </div>
   );

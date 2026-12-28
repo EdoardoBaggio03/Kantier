@@ -1096,6 +1096,15 @@ export function migrateProject(raw: unknown): KantierProject {
       priceList: mergedPriceList,
       ...(Array.isArray(candidate.siteNotes) ? { siteNotes: candidate.siteNotes } : {}),
       ...(Array.isArray(candidate.savedViews) ? { savedViews: candidate.savedViews } : {}),
+      ...(candidate.pricing && typeof candidate.pricing === 'object'
+        ? { pricing: candidate.pricing }
+        : {}),
+      ...(candidate.quoteMeta && typeof candidate.quoteMeta === 'object'
+        ? { quoteMeta: candidate.quoteMeta }
+        : {}),
+      ...(candidate.warehouseConfig && typeof candidate.warehouseConfig === 'object'
+        ? { warehouseConfig: candidate.warehouseConfig }
+        : {}),
     };
   }
 

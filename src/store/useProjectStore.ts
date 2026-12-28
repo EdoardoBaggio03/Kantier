@@ -11,12 +11,17 @@ import type {
   MepRoute,
   Opening,
   Point2D,
+  PriceListEntry,
   PriceListItem,
+  ProjectPricingConfig,
+  QuoteMetadata,
   Room,
   SavedView3D,
   SiteNote,
   UnitMode,
+  VatRate,
   Wall,
+  WarehouseConfig,
 } from '@/types/project';
 import {
   createDefaultPriceList,
@@ -24,6 +29,7 @@ import {
   createEmptyProject,
   migrateProject,
 } from '@/data/defaults';
+import { loadSavedDefaultPricing } from '@/engine/pricing';
 import { createId, distance2D, wallLength } from '@/engine/geometry';
 import { computeUnderlayCalibration } from '@/engine/underlayMath';
 import { useUiStore } from '@/store/useUiStore';
@@ -169,11 +175,27 @@ export interface ProjectStore {
   updateFurniture: (id: string, patch: Partial<Omit<FurnitureItem, 'id'>>, floorId?: string) => void;
   deleteFurniture: (id: string, floorId?: string) => void;
 
-  // Price list actions (shared across project)
+  // Price list & Pro pricing actions (atomic single-undo actions)
   updatePriceListItem: (id: string, patch: Partial<Omit<PriceListItem, 'id'>>) => void;
   addPriceListItem: (item: Omit<PriceListItem, 'id'>) => string;
   deletePriceListItem: (id: string) => void;
   resetPriceList: () => void;
+  updateProjectPricing: (patch: Partial<ProjectPricingConfig>) => void;
+  setProjectDefaultVat: (vatRate: VatRate) => void;
+  setProjectDefaultMarkup: (markupPct: number, applyToAll?: boolean) => void;
+  setCategoryVatRate: (category: string, vatRate: VatRate | null) => void;
+  upsertPriceOverride: (code: string, patch: Partial<PriceListEntry>) => void;
+  resetPriceOverride: (code: string) => void;
+  applyPriceListOverrides: (
+    overrides: Record<string, Partial<PriceListEntry>>,
+    configPatch?: Partial<Omit<ProjectPricingConfig, 'overrides'>>,
+  ) => void;
+  resetProjectPricing: () => void;
+
+  // Quote metadata & warehouse ordering config (atomic single-undo actions)
+  updateQuoteMeta: (patch: Partial<QuoteMetadata>) => void;
+  updateWarehouseConfig: (patch: Partial<WarehouseConfig>) => void;
+  resetWarehouseConfig: () => void;
 
   // Site notes / inspection pins (atomic single-undo actions; photos stored locally in IndexedDB)
   addSiteNote: (note: Omit<SiteNote, 'id' | 'createdAt' | 'updatedAt'>) => string;
@@ -199,7 +221,11 @@ export const useProjectStore = create<ProjectStore>()(
       project: loadInitialProject(),
 
       newProject: (name) => {
+        const savedDefaultPricing = loadSavedDefaultPricing();
         const next = createEmptyProject(name ?? 'Nuovo Progetto Grezzo');
+        if (savedDefaultPricing) {
+          next.pricing = savedDefaultPricing;
+        }
         set({ project: next });
         useUiStore.getState().setActiveFloorId(next.floors[0]!.id);
       },
@@ -751,6 +777,184 @@ export const useProjectStore = create<ProjectStore>()(
           project: touch({
             ...state.project,
             priceList: createDefaultPriceList(),
+            pricing: undefined,
+          }),
+        })),
+
+      updateProjectPricing: (patch) =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            pricing: {
+              ...(state.project.pricing ?? {}),
+              ...patch,
+            },
+          }),
+        })),
+
+      setProjectDefaultVat: (vatRate) =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            pricing: {
+              ...(state.project.pricing ?? {}),
+              defaultVatRate: vatRate,
+            },
+          }),
+        })),
+
+      setProjectDefaultMarkup: (markupPct, applyToAll = false) =>
+        set((state) => {
+          const prev = state.project.pricing ?? {};
+          let nextOverrides = prev.overrides;
+          if (applyToAll && prev.overrides) {
+            const cleaned: Record<string, Partial<PriceListEntry>> = {};
+            for (const [code, ov] of Object.entries(prev.overrides)) {
+              const { markupPct: _drop, ...rest } = ov;
+              if (Object.keys(rest).length > 0) {
+                cleaned[code] = rest;
+              }
+            }
+            nextOverrides = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+          }
+          return {
+            project: touch({
+              ...state.project,
+              pricing: {
+                ...prev,
+                defaultMarkupPct: Math.max(0, markupPct),
+                overrides: nextOverrides,
+              },
+            }),
+          };
+        }),
+
+      setCategoryVatRate: (category, vatRate) =>
+        set((state) => {
+          const prev = state.project.pricing ?? {};
+          const nextCatVat = { ...(prev.categoryVatRates ?? {}) };
+          if (vatRate === null) {
+            delete nextCatVat[category];
+          } else {
+            nextCatVat[category] = vatRate;
+          }
+          return {
+            project: touch({
+              ...state.project,
+              pricing: {
+                ...prev,
+                categoryVatRates:
+                  Object.keys(nextCatVat).length > 0 ? nextCatVat : undefined,
+              },
+            }),
+          };
+        }),
+
+      upsertPriceOverride: (code, patch) =>
+        set((state) => {
+          const prev = state.project.pricing ?? {};
+          const prevOv = prev.overrides?.[code] ?? {};
+          const merged: Partial<PriceListEntry> = { ...prevOv, ...patch, code };
+          return {
+            project: touch({
+              ...state.project,
+              pricing: {
+                ...prev,
+                overrides: {
+                  ...(prev.overrides ?? {}),
+                  [code]: merged,
+                },
+              },
+            }),
+          };
+        }),
+
+      resetPriceOverride: (code) =>
+        set((state) => {
+          const prev = state.project.pricing;
+          const nextOverrides = { ...(prev?.overrides ?? {}) };
+          delete nextOverrides[code];
+          const builtin = createDefaultPriceList().find((p) => p.key === code);
+          const nextPriceList = builtin
+            ? state.project.priceList.map((p) => (p.key === code ? { ...builtin, id: p.id } : p))
+            : state.project.priceList;
+          const nextPricing: ProjectPricingConfig | undefined = prev
+            ? {
+                ...prev,
+                overrides:
+                  Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+              }
+            : undefined;
+          return {
+            project: touch({
+              ...state.project,
+              priceList: nextPriceList,
+              pricing: nextPricing,
+            }),
+          };
+        }),
+
+      applyPriceListOverrides: (overrides, configPatch) =>
+        set((state) => {
+          const prev = state.project.pricing ?? {};
+          const mergedOverrides: Record<string, Partial<PriceListEntry>> = {
+            ...(prev.overrides ?? {}),
+          };
+          for (const [code, ov] of Object.entries(overrides)) {
+            mergedOverrides[code] = {
+              ...(mergedOverrides[code] ?? {}),
+              ...ov,
+              code,
+            };
+          }
+          return {
+            project: touch({
+              ...state.project,
+              pricing: {
+                ...prev,
+                ...(configPatch ?? {}),
+                overrides: mergedOverrides,
+              },
+            }),
+          };
+        }),
+
+      resetProjectPricing: () =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            priceList: createDefaultPriceList(),
+            pricing: undefined,
+          }),
+        })),
+
+      updateQuoteMeta: (patch) =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            quoteMeta: {
+              ...(state.project.quoteMeta ?? {}),
+              ...patch,
+            },
+          }),
+        })),
+
+      updateWarehouseConfig: (patch) =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            warehouseConfig: {
+              ...(state.project.warehouseConfig ?? {}),
+              ...patch,
+            },
+          }),
+        })),
+
+      resetWarehouseConfig: () =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            warehouseConfig: undefined,
           }),
         })),
 

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink, ShoppingBag } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { NumericInput } from '@/components/ui/NumericInput';
+import { openExternalUrl } from '@/services/fileIO';
 import {
   hasPopulatedShoppingInfo,
   sanitizeExternalUrl,
@@ -139,6 +140,10 @@ export function FurnitureShoppingInspector({
                   href={safeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(ev) => {
+                    ev.preventDefault();
+                    openExternalUrl(safeUrl);
+                  }}
                   className="inline-flex items-center gap-0.5 text-[10px] font-medium text-sky-700 hover:underline"
                 >
                   <span>Apri</span>
