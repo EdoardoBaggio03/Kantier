@@ -8,6 +8,7 @@ import {
   Lock,
   RefreshCw,
   RotateCw,
+  ScanLine,
   Scaling,
   Trash2,
   Unlock,
@@ -67,6 +68,7 @@ export function UnderlayPopover() {
 
   const activeFloorId = useUiStore((s) => s.activeFloorId);
   const setActiveTool = useUiStore((s) => s.setActiveTool);
+  const openAutoTrace = useUiStore((s) => s.openAutoTrace);
   const notify = useUiStore((s) => s.notify);
 
   const activeFloor = getActiveFloor(useProjectStore.getState().project, activeFloorId);
@@ -238,6 +240,15 @@ export function UnderlayPopover() {
     setOpen(false);
     setActiveTool('calibrate');
     notify('Calibrazione a 2 punti: clicca il primo punto noto sul sottofondo.');
+  };
+
+  const handleOpenAutoTrace = () => {
+    if (!underlay) return;
+    if (!underlay.visible) {
+      updateFloorUnderlay({ visible: true }, liveFloor.id);
+    }
+    setOpen(false);
+    openAutoTrace();
   };
 
   const handleRotate90 = () => {
@@ -529,6 +540,20 @@ export function UnderlayPopover() {
                     <span>90°</span>
                   </button>
                 </div>
+
+                {/* Offline Auto-Trace trigger (Beta) */}
+                <button
+                  type="button"
+                  disabled={missingOnDisk || busy}
+                  onClick={handleOpenAutoTrace}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-orange-300 bg-orange-50 px-2.5 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100 transition-colors disabled:opacity-40"
+                >
+                  <ScanLine className="h-3.5 w-3.5" />
+                  <span>Ricalco automatico</span>
+                  <span className="rounded-sm bg-orange-200/80 px-1 py-0.2 font-mono text-[9px] uppercase tracking-wider text-orange-900">
+                    Beta
+                  </span>
+                </button>
 
                 {/* Replace & Remove */}
                 <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-canvas-border">

@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import type { FurnitureItem, MepNode, PhaseViewMode, Point2D, Wall } from '@/types/project';
+import {
+  DEFAULT_AUTO_TRACE_PARAMS,
+  type AutoTraceParams,
+  type AutoTraceResult,
+} from '@/engine/autoTrace';
 import type { ProjectConfigSummary } from '@/services/configStore';
 import { getSavedActiveConfigId } from '@/services/configStore';
 import type {
@@ -118,6 +123,12 @@ export interface UiStore {
   // 2-point floorplan calibration modal state
   pendingCalibration: CalibrationSegment | null;
 
+  // Offline auto-trace preview session (transient, never persisted)
+  autoTraceActive: boolean;
+  autoTraceParams: AutoTraceParams;
+  autoTraceResult: AutoTraceResult | null;
+  autoTraceBusy: boolean;
+
   // 3D X-Ray & viewport state
   xrayEnabled: boolean;
   xrayOpacity: number;
@@ -206,6 +217,12 @@ export interface UiStore {
   triggerInspectorFocus: () => void;
 
   setPendingCalibration: (seg: CalibrationSegment | null) => void;
+
+  openAutoTrace: () => void;
+  closeAutoTrace: () => void;
+  updateAutoTraceParams: (patch: Partial<AutoTraceParams>) => void;
+  setAutoTraceResult: (result: AutoTraceResult | null) => void;
+  setAutoTraceBusy: (busy: boolean) => void;
 
   setXrayEnabled: (enabled: boolean) => void;
   setXrayOpacity: (opacity: number) => void;
@@ -363,6 +380,11 @@ export const useUiStore = create<UiStore>((set) => ({
   inspectorFocusCounter: 0,
 
   pendingCalibration: null,
+
+  autoTraceActive: false,
+  autoTraceParams: { ...DEFAULT_AUTO_TRACE_PARAMS },
+  autoTraceResult: null,
+  autoTraceBusy: false,
 
   xrayEnabled: false,
   xrayOpacity: 0.25,
@@ -731,6 +753,30 @@ export const useUiStore = create<UiStore>((set) => ({
     set((state) => ({ resetCamera3DCounter: state.resetCamera3DCounter + 1 })),
   triggerInvalidate3D: () =>
     set((state) => ({ invalidate3DCounter: state.invalidate3DCounter + 1 })),
+
+  openAutoTrace: () =>
+    set((state) => ({
+      autoTraceActive: true,
+      autoTraceResult: null,
+      autoTraceBusy: false,
+      activeTab: 'project',
+      viewMode: state.viewMode === '3d' ? '2d' : state.viewMode,
+      activeTool: 'select',
+      selection: null,
+      contextMenu: null,
+    })),
+  closeAutoTrace: () =>
+    set({
+      autoTraceActive: false,
+      autoTraceResult: null,
+      autoTraceBusy: false,
+    }),
+  updateAutoTraceParams: (patch) =>
+    set((state) => ({
+      autoTraceParams: { ...state.autoTraceParams, ...patch },
+    })),
+  setAutoTraceResult: (autoTraceResult) => set({ autoTraceResult }),
+  setAutoTraceBusy: (autoTraceBusy) => set({ autoTraceBusy }),
 
   setConfigurations: (configurations) => set({ configurations }),
   setActiveConfigId: (activeConfigId) => set({ activeConfigId }),

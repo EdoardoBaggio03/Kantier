@@ -33,6 +33,7 @@ import {
 import { loadSavedDefaultPricing } from '@/engine/pricing';
 import { createId, distance2D, wallLength } from '@/engine/geometry';
 import { computeUnderlayCalibration } from '@/engine/underlayMath';
+import type { AutoTraceResult } from '@/engine/autoTrace';
 import { useUiStore } from '@/store/useUiStore';
 
 export const STORAGE_KEY_V2 = 'kantier_autosave_v2';
@@ -107,6 +108,12 @@ export interface ProjectStore {
   updateFloorUnderlay: (patch: Partial<FloorUnderlay>, floorId?: string) => void;
   removeFloorUnderlay: (floorId?: string) => void;
   calibrateFloorUnderlay: (p1: Point2D, p2: Point2D, realCm: number, floorId?: string) => void;
+  /** Atomic single-undo action inserting auto-traced walls, openings, and rooms on one floor */
+  applyAutoTraceResult: (
+    floorId: string,
+    result: AutoTraceResult,
+    strategy: 'append' | 'replace',
+  ) => { walls: number; openings: number; rooms: number };
 
   // Layer actions (shared across project)
   toggleLayerVisibility: (layerId: LayerId) => void;
@@ -376,6 +383,81 @@ export const useProjectStore = create<ProjectStore>()(
             })),
           };
         }),
+
+      applyAutoTraceResult: (floorId, result, strategy) => {
+        const wallIdMap = new Map<string, string>();
+        const newWalls: Wall[] = result.walls.map((w) => {
+          const id = createId('wall');
+          wallIdMap.set(w.tempId, id);
+          return {
+            id,
+            start: { x: w.start.x, y: w.start.y },
+            end: { x: w.end.x, y: w.end.y },
+            thickness: w.thickness,
+            height: w.height,
+            type: w.type,
+            phase: 'existing',
+            material: 'white_plaster',
+          };
+        });
+
+        const newOpenings: Opening[] = [];
+        for (const op of result.openings) {
+          const wallId = wallIdMap.get(op.wallTempId);
+          if (!wallId) continue;
+          newOpenings.push({
+            id: createId('opn'),
+            wallId,
+            offsetFromStart: op.offsetFromStart,
+            width: op.width,
+            height: op.height,
+            sillHeight: op.sillHeight,
+            type: op.type,
+            swingDirection: op.swingDirection,
+            phase: 'existing',
+          });
+        }
+
+        const newRooms: Room[] = result.rooms.map((r) => ({
+          id: createId('room'),
+          name: r.name,
+          type: r.type,
+          points: r.points.map((pt) => ({ x: pt.x, y: pt.y })),
+          ceilingHeight: r.ceilingHeight,
+        }));
+
+        if (newWalls.length === 0 && newRooms.length === 0) {
+          return { walls: 0, openings: 0, rooms: 0 };
+        }
+
+        set((state) => ({
+          project: updateFloor(state.project, floorId, (fl) => {
+            if (strategy === 'replace') {
+              return {
+                ...fl,
+                walls: newWalls,
+                openings: newOpenings,
+                rooms: newRooms,
+                mepNodes: fl.mepNodes.map((n) =>
+                  n.wallId ? { ...n, wallId: undefined, normal: undefined } : n,
+                ),
+              };
+            }
+            return {
+              ...fl,
+              walls: [...fl.walls, ...newWalls],
+              openings: [...fl.openings, ...newOpenings],
+              rooms: [...fl.rooms, ...newRooms],
+            };
+          }),
+        }));
+
+        return {
+          walls: newWalls.length,
+          openings: newOpenings.length,
+          rooms: newRooms.length,
+        };
+      },
 
       toggleLayerVisibility: (layerId) =>
         set((state) => ({

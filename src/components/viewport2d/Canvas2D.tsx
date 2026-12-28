@@ -22,6 +22,7 @@ import {
   RoomEditHandles2D,
   type RoomEditPreviewState,
 } from '@/components/viewport2d/RoomEditHandles2D';
+import { AutoTracePanel } from '@/components/viewport2d/AutoTracePanel';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { getUnderlayUrl } from '@/services/underlayStore';
@@ -39,6 +40,7 @@ import { buildAutoDimensions } from '@/engine/autoDimensions';
 import {
   computeMagneticSnap,
   computePolygonAreaSqm,
+  computePolygonCentroid,
   computeRoomVolumeCum,
   distance2D,
   findNearestWall,
@@ -990,6 +992,8 @@ export function Canvas2D() {
   const showSiteNotes = useUiStore((s) => s.showSiteNotes);
   const showOpeningCodes = useUiStore((s) => s.showOpeningCodes);
   const showAutoDimensions = useUiStore((s) => s.showAutoDimensions);
+  const autoTraceActive = useUiStore((s) => s.autoTraceActive);
+  const autoTraceResult = useUiStore((s) => s.autoTraceResult);
   const phaseView = useUiStore((s) => s.phaseView);
   const focusTargetRequest = useUiStore((s) => s.focusTargetRequest);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
@@ -2477,6 +2481,9 @@ export function Canvas2D() {
           )}
         </div>
       )}
+
+      {/* Offline Auto-Trace interactive floating panel (pan/zoom underneath remains free) */}
+      {autoTraceActive && <AutoTracePanel />}
 
       <Stage
         ref={stageRef}
@@ -4324,6 +4331,124 @@ export function Canvas2D() {
                   ctx.fillStyle = isInterior ? '#475569' : '#1E1F1D';
                   ctx.fillText(seg.label, 0, 0);
                   ctx.restore();
+                }
+
+                ctx.restore();
+              }}
+            />
+          </Layer>
+        )}
+
+        {/* Layer 5c: Offline Auto-Trace Live Preview Overlay (strictly listening=false so pan/zoom stay free) */}
+        {autoTraceActive && autoTraceResult && (
+          <Layer listening={false}>
+            <Shape
+              listening={false}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+              sceneFunc={(ctx) => {
+                const invSc = 1 / camera.scale;
+                ctx.save();
+
+                // 1. Proposed rooms (light fill + dashed outline + label)
+                for (const room of autoTraceResult.rooms) {
+                  if (room.points.length < 3) continue;
+                  ctx.beginPath();
+                  ctx.moveTo(room.points[0]!.x, room.points[0]!.y);
+                  for (let i = 1; i < room.points.length; i++) {
+                    ctx.lineTo(room.points[i]!.x, room.points[i]!.y);
+                  }
+                  ctx.closePath();
+                  ctx.fillStyle = 'rgba(234, 88, 12, 0.08)';
+                  ctx.fill();
+                  ctx.strokeStyle = 'rgba(234, 88, 12, 0.35)';
+                  ctx.lineWidth = 1.1 * invSc;
+                  ctx.setLineDash([6 * invSc, 4 * invSc]);
+                  ctx.stroke();
+                  ctx.setLineDash([]);
+
+                  const center = computePolygonCentroid(room.points);
+                  const fontPx = Math.max(10.5 * invSc, 9);
+                  ctx.font = `600 ${fontPx}px "JetBrains Mono", Consolas, monospace`;
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  ctx.fillStyle = 'rgba(154, 52, 18, 0.9)';
+                  ctx.fillText(room.name, center.x, center.y - fontPx * 0.55);
+                  ctx.font = `500 ${fontPx * 0.88}px "JetBrains Mono", Consolas, monospace`;
+                  ctx.fillStyle = 'rgba(194, 65, 12, 0.85)';
+                  ctx.fillText(`${room.areaSqm.toFixed(1)} mq`, center.x, center.y + fontPx * 0.6);
+                }
+
+                // 2. Proposed walls (real thickness terracotta/orange overlay)
+                const wallByTempId = new Map(
+                  autoTraceResult.walls.map((w) => [w.tempId, w] as const),
+                );
+                for (const wall of autoTraceResult.walls) {
+                  const poly = getWallPolygon({
+                    id: wall.tempId,
+                    start: wall.start,
+                    end: wall.end,
+                    thickness: wall.thickness,
+                    height: wall.height,
+                    type: wall.type,
+                  });
+                  if (poly.length < 4) continue;
+                  ctx.beginPath();
+                  ctx.moveTo(poly[0]!.x, poly[0]!.y);
+                  for (let i = 1; i < poly.length; i++) {
+                    ctx.lineTo(poly[i]!.x, poly[i]!.y);
+                  }
+                  ctx.closePath();
+                  ctx.fillStyle = 'rgba(234, 88, 12, 0.42)';
+                  ctx.fill();
+                  ctx.strokeStyle = '#EA580C';
+                  ctx.lineWidth = 1.4 * invSc;
+                  ctx.stroke();
+                }
+
+                // 3. Proposed openings (distinct cyan/light-blue markers across host wall)
+                for (const op of autoTraceResult.openings) {
+                  const host = wallByTempId.get(op.wallTempId);
+                  if (!host) continue;
+                  const len = Math.hypot(
+                    host.end.x - host.start.x,
+                    host.end.y - host.start.y,
+                  );
+                  if (len < 1) continue;
+                  const ux = (host.end.x - host.start.x) / len;
+                  const uy = (host.end.y - host.start.y) / len;
+                  const nx = -uy;
+                  const ny = ux;
+                  const halfW = op.width * 0.5;
+                  const halfT = host.thickness * 0.5 + 2;
+
+                  const cx = host.start.x + ux * op.offsetFromStart;
+                  const cy = host.start.y + uy * op.offsetFromStart;
+
+                  const x1 = cx - ux * halfW;
+                  const y1 = cy - uy * halfW;
+                  const x2 = cx + ux * halfW;
+                  const y2 = cy + uy * halfW;
+
+                  ctx.beginPath();
+                  ctx.moveTo(x1 + nx * halfT, y1 + ny * halfT);
+                  ctx.lineTo(x2 + nx * halfT, y2 + ny * halfT);
+                  ctx.lineTo(x2 - nx * halfT, y2 - ny * halfT);
+                  ctx.lineTo(x1 - nx * halfT, y1 - ny * halfT);
+                  ctx.closePath();
+                  ctx.fillStyle = 'rgba(14, 165, 233, 0.72)';
+                  ctx.fill();
+                  ctx.strokeStyle = '#0369A1';
+                  ctx.lineWidth = 1.6 * invSc;
+                  ctx.stroke();
+
+                  // Center opening width label
+                  const badgeFont = Math.max(9.5 * invSc, 8.5);
+                  ctx.font = `600 ${badgeFont}px "JetBrains Mono", Consolas, monospace`;
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  ctx.fillStyle = '#0C4A6E';
+                  ctx.fillText(`${Math.round(op.width)}`, cx, cy);
                 }
 
                 ctx.restore();

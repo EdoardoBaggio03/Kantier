@@ -40,6 +40,32 @@ export function computeUnderlayCalibration(
   };
 }
 
+/** Transforms a point in underlay pixel coordinates (px, py) into KANTIER world coordinates (cm). */
+export function underlayPixelToWorld(
+  underlay: Pick<FloorUnderlay, 'x' | 'y' | 'cmPerPx' | 'rotation'>,
+  px: number,
+  py: number,
+): Point2D {
+  const lx = px * underlay.cmPerPx;
+  const ly = py * underlay.cmPerPx;
+  return underlayLocalCmToWorld(underlay, lx, ly);
+}
+
+/** Transforms a point in unrotated underlay local centimeters (lx, ly) into world coordinates (cm). */
+export function underlayLocalCmToWorld(
+  underlay: Pick<FloorUnderlay, 'x' | 'y' | 'rotation'>,
+  lx: number,
+  ly: number,
+): Point2D {
+  const rad = (underlay.rotation * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    x: Math.round((underlay.x + lx * c - ly * s) * 10) / 10,
+    y: Math.round((underlay.y + lx * s + ly * c) * 10) / 10,
+  };
+}
+
 /** Returns the 4 world-space corners (cm) of a rotated FloorUnderlay. */
 export function computeUnderlayWorldCorners(underlay: FloorUnderlay): Point2D[] {
   const w = underlay.widthPx * underlay.cmPerPx;

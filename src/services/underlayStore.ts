@@ -1,4 +1,9 @@
 import { createId } from '@/engine/geometry';
+import type { VectorPrimitives } from '@/engine/autoTrace';
+import {
+  extractPdfVectorPrimitives,
+  MAX_STORED_VECTOR_PRIMITIVES,
+} from '@/engine/autoTraceVector';
 
 const DB_NAME = 'kantier_underlays';
 const STORE_NAME = 'underlays';
@@ -30,6 +35,15 @@ interface StoredUnderlayRecord {
   sizeBytes: number;
   createdAt: string;
   blob: Blob;
+  /** Optional local-only PDF vector cache for offline Track A auto-trace (never saved in .kantier.json) */
+  vectorPrimitives?: VectorPrimitives;
+}
+
+export interface UnderlaySourceData {
+  blob: Blob;
+  widthPx: number;
+  heightPx: number;
+  vectorPrimitives?: VectorPrimitives;
 }
 
 /** In-memory cache of active ObjectURLs keyed by underlay imageId. */
@@ -141,7 +155,14 @@ export async function inspectPdfPageCount(file: File): Promise<number> {
 async function renderPdfPageToPngBlob(
   file: File,
   pageNumber = 1,
-): Promise<{ blob: Blob; widthPx: number; heightPx: number; pageNumber: number; pageCount: number }> {
+): Promise<{
+  blob: Blob;
+  widthPx: number;
+  heightPx: number;
+  pageNumber: number;
+  pageCount: number;
+  vectorPrimitives?: VectorPrimitives;
+}> {
   const pdfjsLib = await loadOfflinePdfJs();
   const data = new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjsLib.getDocument({ data });
@@ -174,6 +195,23 @@ async function renderPdfPageToPngBlob(
 
     await page.render({ canvasContext: ctx, viewport }).promise;
 
+    // Extract lightweight vector primitives into rasterized pixel coordinates (strictly local IndexedDB cache)
+    let vectorPrimitives: VectorPrimitives | undefined;
+    try {
+      const opList = await page.getOperatorList();
+      const extracted = extractPdfVectorPrimitives(
+        opList,
+        viewport.transform,
+        pdfjsLib.OPS,
+        MAX_STORED_VECTOR_PRIMITIVES,
+      );
+      if (extracted.segments.length + extracted.filledRects.length > 0) {
+        vectorPrimitives = extracted;
+      }
+    } catch {
+      // Silent fallback to Track B (raster CV) if operator list inspection fails on exotic PDFs
+    }
+
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (result) => {
@@ -190,6 +228,7 @@ async function renderPdfPageToPngBlob(
       heightPx: canvas.height,
       pageNumber: clampedPage,
       pageCount,
+      vectorPrimitives,
     };
   } finally {
     page?.cleanup();
@@ -216,6 +255,7 @@ export async function saveUnderlay(
   let heightPx: number;
   let pageNumber: number | undefined;
   let pageCount: number | undefined;
+  let vectorPrimitives: VectorPrimitives | undefined;
 
   if (isPdfFile(file)) {
     const rendered = await renderPdfPageToPngBlob(file, options?.pdfPage ?? 1);
@@ -224,6 +264,7 @@ export async function saveUnderlay(
     heightPx = rendered.heightPx;
     pageNumber = rendered.pageNumber;
     pageCount = rendered.pageCount;
+    vectorPrimitives = rendered.vectorPrimitives;
   } else if (isSupportedImageFile(file)) {
     const mime =
       file.type && file.type.startsWith('image/')
@@ -256,6 +297,7 @@ export async function saveUnderlay(
     sizeBytes: blob.size,
     createdAt,
     blob,
+    ...(vectorPrimitives ? { vectorPrimitives } : {}),
   };
 
   const db = await openUnderlaysDb();
@@ -322,6 +364,36 @@ export async function getUnderlayUrl(id: string): Promise<string | null> {
 
   inFlightUrlLookups.set(id, promise);
   return promise;
+}
+
+/**
+ * Loads the raw stored image Blob and optional PDF vector cache from local IndexedDB
+ * for offline auto-trace processing. Pre-v1.1.0 records simply have `vectorPrimitives: undefined`.
+ */
+export async function getUnderlayData(id: string): Promise<UnderlaySourceData | null> {
+  try {
+    const db = await openUnderlaysDb();
+    let record: StoredUnderlayRecord | undefined;
+    try {
+      record = await new Promise<StoredUnderlayRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(id);
+        req.onsuccess = () => resolve(req.result as StoredUnderlayRecord | undefined);
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      db.close();
+    }
+    if (!record?.blob) return null;
+    return {
+      blob: record.blob,
+      widthPx: record.widthPx,
+      heightPx: record.heightPx,
+      vectorPrimitives: record.vectorPrimitives,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Checks whether an underlay image ID exists in local IndexedDB on this machine. */

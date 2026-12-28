@@ -155,6 +155,11 @@ export function App() {
           ui.closeContextMenu();
           return;
         }
+        if (ui.autoTraceActive) {
+          e.preventDefault();
+          ui.closeAutoTrace();
+          return;
+        }
         if (ui.exportDrawingsModalOpen) {
           e.preventDefault();
           ui.setExportDrawingsModalOpen(false);
