@@ -13,6 +13,8 @@ export interface NumericInputProps {
   inputClassName?: string;
   placeholder?: string;
   selectOnFocus?: boolean;
+  autoFocus?: boolean;
+  onSubmit?: (committed: number) => void;
   'aria-label'?: string;
   id?: string;
 }
@@ -64,6 +66,8 @@ export function NumericInput({
   inputClassName,
   placeholder,
   selectOnFocus = false,
+  autoFocus = false,
+  onSubmit,
   'aria-label': ariaLabel,
   id,
 }: NumericInputProps) {
@@ -84,6 +88,15 @@ export function NumericInput({
       setDraft(formatNumericValue(value, effectivePrecision));
     }
   }, [value, effectivePrecision]);
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus();
+      if (selectOnFocus) inputRef.current?.select();
+    }, 15);
+    return () => window.clearTimeout(t);
+  }, [autoFocus, selectOnFocus]);
 
   const parseDraft = (raw: string): number | null => {
     const normalized = raw.trim().replace(',', '.');
@@ -133,8 +146,16 @@ export function NumericInput({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
+      const parsed = parseDraft(draft);
       commitValue(draft);
       inputRef.current?.blur();
+      if (onSubmit) {
+        const committed =
+          parsed !== null
+            ? roundToPrecision(clampNumericValue(parsed, min, max), effectivePrecision)
+            : value;
+        onSubmit(Object.is(committed, -0) ? 0 : committed);
+      }
       return;
     }
 

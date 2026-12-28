@@ -66,13 +66,14 @@ export function LeftToolbar() {
   const unit = project.meta.unit;
   const setUnit = useProjectStore((s) => s.setUnit);
   const activeFloor = getActiveFloor(project, activeFloorId);
-  const hasFloorplan = activeFloor.floorplan.dataUrl !== null;
+  const hasCalibratableBg =
+    Boolean(activeFloor.underlay) || activeFloor.floorplan.dataUrl !== null;
 
   const handleSelectTool = (tool: ToolItem) => {
     if (tool.phaseHint) {
       notify(`Strumento "${tool.label}" sarà attivato nella ${tool.phaseHint}.`, 'info');
-    } else if (tool.id === 'calibrate' && !hasFloorplan) {
-      notify('Importa prima una planimetria (PNG, JPG o PDF) dalla barra superiore.', 'warn');
+    } else if (tool.id === 'calibrate' && !hasCalibratableBg) {
+      notify('Importa prima un sottofondo (PDF o Immagine) dal pulsante "Sottofondo" in alto.', 'warn');
     }
     setActiveTool(tool.id);
   };

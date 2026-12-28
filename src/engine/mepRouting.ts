@@ -19,6 +19,7 @@ import {
   wallAngleRad,
   wallLength,
 } from '@/engine/geometry';
+import { doesDoorSwingIntersectFurniture } from '@/engine/ergonomics';
 import { MEP_NODE_PRESETS } from '@/data/defaults';
 
 /** Ray-casting point-in-polygon test in 2D world cm. */
@@ -357,6 +358,7 @@ export function detectMepClashes(
         openingClashes.push({
           id: `clash_node_open_${floor.id}_${node.id}_${op.id}`,
           standard: 'CLASH',
+          category: 'clash',
           severity: 'error',
           title: `${tag}Interferenza nodo su apertura (${presetLabel})`,
           description: `Il nodo "${node.label || presetLabel}" (quota Z ${Math.round(node.position.z)} cm) ricade all'interno del vano di una ${op.type === 'window' ? 'finestra' : 'porta'}. Spostarlo lungo il muro o modificare la quota Z.`,
@@ -384,6 +386,7 @@ export function detectMepClashes(
           openingClashes.push({
             id: `clash_route_open_${floor.id}_${route.id}_${op.id}`,
             standard: 'CLASH',
+            category: 'clash',
             severity: 'error',
             title: `${tag}Traccia attraversa il foro di una ${op.type === 'window' ? 'finestra' : 'porta'}`,
             description: `Un tratto della tubazione (Ø${route.diameterMm} mm${route.circuit ? `, circuito ${route.circuit}` : ''}) passa attraverso un'apertura. Deviare il percorso a pavimento (quota 5 cm) o sopra l'architrave.`,
@@ -562,6 +565,7 @@ export function detectFurnitureClashes(
         issues.push({
           id: `clash_furn_mep_${floor.id}_${item.id}_${node.id}`,
           standard: 'CLASH',
+          category: 'clash',
           severity: 'warning',
           title: `${tag}Arredo "${item.name}" copre nodo impianto (${MEP_NODE_PRESETS[node.subtype].label})`,
           description: `L'ingombro di "${item.name}" (Z ${Math.round(item.position.z)}–${Math.round(item.position.z + item.dimensions.h)} cm) interferisce con "${node.label || MEP_NODE_PRESETS[node.subtype].label}" a quota Z ${Math.round(node.position.z)} cm. Verificare accessibilità.`,
@@ -573,35 +577,13 @@ export function detectFurnitureClashes(
       }
     }
 
-    // 2. Furniture blocking door / french-door swing clearance
+    // 2. Highlight door-swing colliding furniture in 2D/3D (detailed ergonomic warning emitted by evaluateFloorErgonomics)
     for (const op of floor.openings) {
       if (op.type === 'window') continue;
       const wall = wallById.get(op.wallId);
       if (!wall) continue;
-      const theta = wallAngleRad(wall);
-      const swingIn = op.swingDirection === 'left_in' || op.swingDirection === 'right_in';
-      const nx = -Math.sin(theta) * (swingIn ? 1 : -1);
-      const ny = Math.cos(theta) * (swingIn ? 1 : -1);
-      const cx = wall.start.x + Math.cos(theta) * op.offsetFromStart;
-      const cy = wall.start.y + Math.sin(theta) * op.offsetFromStart;
-      // Check point inside door sweep zone (~45 cm out from door center)
-      const sweepProbe: Point3D = {
-        x: cx + nx * (wall.thickness / 2 + Math.min(45, op.width * 0.45)),
-        y: cy + ny * (wall.thickness / 2 + Math.min(45, op.width * 0.45)),
-        z: 50,
-      };
-      if (isPointInFurnitureBox(sweepProbe, item, 2)) {
+      if (doesDoorSwingIntersectFurniture(op, wall, item)) {
         clashingFurnitureIds.add(item.id);
-        issues.push({
-          id: `clash_furn_door_${floor.id}_${item.id}_${op.id}`,
-          standard: 'CLASH',
-          severity: 'warning',
-          title: `${tag}Arredo "${item.name}" ostruisce apertura porta/portafinestra`,
-          description: `L'ingombro di "${item.name}" ricade nel raggio di apertura di una ${op.type === 'french_door' ? 'portafinestra' : 'porta'}. Verificare lo spazio di manovra.`,
-          floorId: floor.id,
-          floorLabel,
-          target: { kind: 'furniture', id: item.id },
-        });
         break;
       }
     }

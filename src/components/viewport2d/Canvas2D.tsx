@@ -8,6 +8,7 @@ import {
   Arc,
   Text,
   Group,
+  Shape,
 } from 'react-konva';
 import type Konva from 'konva';
 import {
@@ -15,6 +16,7 @@ import {
   RadiantLayer2D,
   StaticFloorplanLayer2D,
   StaticGridLayer2D,
+  StaticUnderlayLayer2D,
 } from '@/components/viewport2d/RadiantLayer2D';
 import {
   RoomEditHandles2D,
@@ -22,6 +24,12 @@ import {
 } from '@/components/viewport2d/RoomEditHandles2D';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
+import { getUnderlayUrl } from '@/services/underlayStore';
+import { computeUnderlayWorldCorners } from '@/engine/underlayMath';
+import {
+  computeDynamicRulers,
+  type DynamicRulerSegment,
+} from '@/engine/dynamicRulers';
 import {
   computeMagneticSnap,
   computePolygonAreaSqm,
@@ -56,6 +64,7 @@ import {
 import { classifySegmentZone } from '@/engine/autoRouting';
 import { isEditingText } from '@/services/editorActions';
 import type {
+  FurnitureItem,
   MepLayerId,
   MepMaterialType,
   MepNode,
@@ -899,6 +908,7 @@ export function Canvas2D() {
   const addFurniture = useProjectStore((s) => s.addFurniture);
   const updateFurniture = useProjectStore((s) => s.updateFurniture);
   const setFloorplan = useProjectStore((s) => s.setFloorplan);
+  const updateFloorUnderlay = useProjectStore((s) => s.updateFloorUnderlay);
   const toggleLayerVisibility = useProjectStore((s) => s.toggleLayerVisibility);
 
   const activeTool = useUiStore((s) => s.activeTool);
@@ -906,6 +916,7 @@ export function Canvas2D() {
   const activeFloorId = useUiStore((s) => s.activeFloorId);
   const showGhostFloor2D = useUiStore((s) => s.showGhostFloor2D);
   const setShowGhostFloor2D = useUiStore((s) => s.setShowGhostFloor2D);
+  const focusTargetRequest = useUiStore((s) => s.focusTargetRequest);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const highlightWallChases = useUiStore((s) => s.highlightWallChases);
   const setHighlightWallChases = useUiStore((s) => s.setHighlightWallChases);
@@ -994,6 +1005,9 @@ export function Canvas2D() {
     x: number;
     y: number;
   } | null>(null);
+  const dynamicRulersRef = useRef<DynamicRulerSegment[] | null>(null);
+  const dynamicRulersLayerRef = useRef<Konva.Layer | null>(null);
+  const shiftPressedRef = useRef(false);
 
   // Interactive drafting state
   const [wallAnchor, setWallAnchor] = useState<Point2D | null>(null);
@@ -1038,6 +1052,125 @@ export function Canvas2D() {
     img.src = activeFloor.floorplan.dataUrl;
   }, [activeFloor.floorplan.dataUrl]);
 
+  // Local IndexedDB Underlay HTMLImageElement loader (100% offline, silent fallback if missing)
+  const [underlayImg, setUnderlayImg] = useState<HTMLImageElement | null>(null);
+  const activeUnderlayImageId = activeFloor.underlay?.imageId ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeUnderlayImageId) {
+      setUnderlayImg(null);
+      return;
+    }
+    void getUnderlayUrl(activeUnderlayImageId).then((url) => {
+      if (cancelled) return;
+      if (!url) {
+        setUnderlayImg(null);
+        return;
+      }
+      const img = new window.Image();
+      img.onload = () => {
+        if (!cancelled) setUnderlayImg(img);
+      };
+      img.onerror = () => {
+        if (!cancelled) setUnderlayImg(null);
+      };
+      img.src = url;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUnderlayImageId]);
+
+  const updateDynamicRulersForDrag = useCallback(
+    (item: FurnitureItem, liveX: number, liveY: number, liveRotZ: number) => {
+      if (!useUiStore.getState().showDynamicRulers) {
+        if (dynamicRulersRef.current !== null) {
+          dynamicRulersRef.current = null;
+          dynamicRulersLayerRef.current?.batchDraw();
+        }
+        return;
+      }
+      dynamicRulersRef.current = computeDynamicRulers(
+        {
+          id: item.id,
+          x: liveX,
+          y: liveY,
+          w: item.dimensions.w,
+          d: item.dimensions.d,
+          rotZ: liveRotZ,
+          z: item.position.z,
+          h: item.dimensions.h,
+        },
+        activeFloor.walls,
+        activeFloor.furniture,
+        400,
+      );
+      dynamicRulersLayerRef.current?.batchDraw();
+    },
+    [activeFloor.walls, activeFloor.furniture],
+  );
+
+  const clearDynamicRulers = useCallback(() => {
+    if (dynamicRulersRef.current !== null) {
+      dynamicRulersRef.current = null;
+      dynamicRulersLayerRef.current?.batchDraw();
+    }
+  }, []);
+
+  // Center 2D camera when an issue is clicked in CompliancePanel
+  const lastFocusSeqRef = useRef(0);
+  useEffect(() => {
+    if (!focusTargetRequest || focusTargetRequest.seq === lastFocusSeqRef.current) return;
+    if (focusTargetRequest.floorId && focusTargetRequest.floorId !== activeFloor.id) return;
+    if (size.width <= 100 || size.height <= 100) return;
+    lastFocusSeqRef.current = focusTargetRequest.seq;
+
+    const { target } = focusTargetRequest;
+    let center: Point2D | null = null;
+    if (target.kind === 'wall') {
+      const w = activeFloor.walls.find((x) => x.id === target.id);
+      if (w) center = { x: (w.start.x + w.end.x) / 2, y: (w.start.y + w.end.y) / 2 };
+    } else if (target.kind === 'opening') {
+      const op = activeFloor.openings.find((x) => x.id === target.id);
+      const w = op ? activeFloor.walls.find((x) => x.id === op.wallId) : undefined;
+      if (op && w) {
+        const rad = wallAngleRad(w);
+        center = {
+          x: w.start.x + Math.cos(rad) * op.offsetFromStart,
+          y: w.start.y + Math.sin(rad) * op.offsetFromStart,
+        };
+      }
+    } else if (target.kind === 'room') {
+      const r = activeFloor.rooms.find((x) => x.id === target.id);
+      if (r && r.points.length > 0) {
+        center = computeRoomLabelPoint(r.points);
+      }
+    } else if (target.kind === 'mep_node') {
+      const n = activeFloor.mepNodes.find((x) => x.id === target.id);
+      if (n) center = { x: n.position.x, y: n.position.y };
+    } else if (target.kind === 'mep_route') {
+      const rt = activeFloor.mepRoutes.find((x) => x.id === target.id);
+      if (rt && rt.points.length > 0) {
+        const mid = rt.points[Math.floor(rt.points.length / 2)]!;
+        center = { x: mid.x, y: mid.y };
+      }
+    } else if (target.kind === 'furniture') {
+      const f = activeFloor.furniture.find((x) => x.id === target.id);
+      if (f) center = { x: f.position.x, y: f.position.y };
+    }
+
+    if (center) {
+      setCamera((prev) => {
+        const nextScale = Math.max(0.65, Math.min(1.6, prev.scale));
+        return {
+          scale: nextScale,
+          x: size.width / 2 - center!.x * nextScale,
+          y: size.height / 2 - center!.y * nextScale,
+        };
+      });
+    }
+  }, [focusTargetRequest, activeFloor, size.width, size.height]);
+
   // Responsive container ResizeObserver
   useEffect(() => {
     const el = containerRef.current;
@@ -1066,6 +1199,7 @@ export function Canvas2D() {
     const hasGeometry =
       activeFloor.walls.length > 0 ||
       activeFloor.rooms.length > 0 ||
+      Boolean(activeFloor.underlay) ||
       activeFloor.floorplan.naturalWidth > 0;
     const explicitReset = resetViewCounter !== lastResetViewCounterRef.current;
 
@@ -1082,6 +1216,9 @@ export function Canvas2D() {
     }
     for (const r of activeFloor.rooms) {
       allPts.push(...r.points);
+    }
+    if (allPts.length === 0 && activeFloor.underlay) {
+      allPts.push(...computeUnderlayWorldCorners(activeFloor.underlay));
     }
     if (allPts.length === 0 && activeFloor.floorplan.dataUrl && activeFloor.floorplan.naturalWidth > 0) {
       const fw = (activeFloor.floorplan.naturalWidth / activeFloor.floorplan.pixelsPerMeter) * 100;
@@ -1121,12 +1258,13 @@ export function Canvas2D() {
       x: size.width / 2 - cx * nextScale,
       y: size.height / 2 - cy * nextScale,
     });
-  }, [resetViewCounter, size.width, size.height, activeFloor.walls, activeFloor.rooms, activeFloor.floorplan]);
+  }, [resetViewCounter, size.width, size.height, activeFloor.walls, activeFloor.rooms, activeFloor.floorplan, activeFloor.underlay]);
 
   // Clear in-progress drafting when switching tools
   useEffect(() => {
     setWallAnchor(null);
     setTypedLength('');
+    clearDynamicRulers();
     setRoomPoints([]);
     setCalibrateStart(null);
     setMeasureSegment(null);
@@ -1143,6 +1281,10 @@ export function Canvas2D() {
       const ui = useUiStore.getState();
       if (ui.walkMode3D) return;
       if (isEditingText(e)) return;
+
+      if (e.key === 'Shift') {
+        shiftPressedRef.current = true;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1166,6 +1308,10 @@ export function Canvas2D() {
           cur.node.rotation(nextRot);
           cur.node.getLayer()?.batchDraw();
           setDragRotLabel({ rotZ: nextRot, x: cur.node.x(), y: cur.node.y() });
+          const draggedItem = activeFloor.furniture.find((f) => f.id === cur.id);
+          if (draggedItem) {
+            updateDynamicRulersForDrag(draggedItem, cur.node.x(), cur.node.y(), nextRot);
+          }
         }
         return;
       }
@@ -1260,6 +1406,9 @@ export function Canvas2D() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        shiftPressedRef.current = false;
+      }
       if (e.code === 'Space') {
         setSpacePressed(false);
         if (panRef.current.active && !panRef.current.pendingLeftPan) {
@@ -1270,7 +1419,9 @@ export function Canvas2D() {
     };
 
     const onWindowBlur = () => {
+      shiftPressedRef.current = false;
       setSpacePressed(false);
+      clearDynamicRulers();
       panRef.current.active = false;
       panRef.current.pendingLeftPan = false;
       panRef.current.pendingRoomId = null;
@@ -1297,12 +1448,15 @@ export function Canvas2D() {
     roomPoints,
     unit,
     activeFloor.rooms.length,
+    activeFloor.furniture,
     addWall,
     addRoom,
     addMepRoute,
     routePolylinePts,
     setActiveTool,
     setSelection,
+    updateDynamicRulersForDrag,
+    clearDynamicRulers,
     notify,
   ]);
 
@@ -1505,9 +1659,7 @@ export function Canvas2D() {
             ? routePolylinePts[routePolylinePts.length - 1] ?? null
             : activeTool === 'calibrate'
               ? calibrateStart
-              : activeTool === 'measure' && measureSegment && !measureSegment.end
-                ? measureSegment.start
-                : null;
+              : null;
 
     const snapRadiusCm = Math.max(8, 16 / camera.scale);
     const snapped = computeMagneticSnap(rawWorld, activeFloor.walls, snap, {
@@ -1584,8 +1736,8 @@ export function Canvas2D() {
     }
 
     if (activeTool === 'calibrate') {
-      if (!activeFloor.floorplan.dataUrl) {
-        notify('Importa prima una planimetria di sfondo dalla barra in alto.', 'warn');
+      if (!activeFloor.underlay && !activeFloor.floorplan.dataUrl) {
+        notify('Importa prima un sottofondo (PDF o Immagine) dal pulsante "Sottofondo" in alto.', 'warn');
         return;
       }
       // Calibration uses raw image coordinates (ortho allowed if Shift/ortho active, no forced coarse grid)
@@ -1746,12 +1898,102 @@ export function Canvas2D() {
     }
 
     if (activeTool === 'measure') {
+      const mAnchor =
+        measureSegment && measureSegment.end === null ? measureSegment.start : null;
+      const mSnapped = computeMeasureSnap(
+        rawWorld,
+        mAnchor,
+        evt.shiftKey || shiftPressedRef.current,
+      );
       if (!measureSegment || measureSegment.end !== null) {
-        setMeasureSegment({ start: snapped.point, end: null });
+        setMeasureSegment({ start: mSnapped.point, end: null });
       } else {
-        setMeasureSegment({ start: measureSegment.start, end: snapped.point });
+        setMeasureSegment({ start: measureSegment.start, end: mSnapped.point });
       }
     }
+  };
+
+  /** Dedicated snap resolver for the free Measure tool (walls/rooms/furniture + Shift 45° lock). */
+  const computeMeasureSnap = (
+    rawWorld: Point2D,
+    anchor: Point2D | null,
+    shiftHeld: boolean,
+  ): { point: Point2D; kind: SnapKind } => {
+    const radius = Math.max(8, 16 / camera.scale);
+    if (shiftHeld && anchor) {
+      const dx = rawWorld.x - anchor.x;
+      const dy = rawWorld.y - anchor.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0.5) {
+        const stepRad = Math.PI / 4; // 0°, 45°, 90°, ...
+        const lockedAngle = Math.round(Math.atan2(dy, dx) / stepRad) * stepRad;
+        const projDist =
+          dx * Math.cos(lockedAngle) + dy * Math.sin(lockedAngle);
+        const clampedDist = Math.max(1, Math.round(projDist * 10) / 10);
+        return {
+          point: {
+            x: Math.round((anchor.x + Math.cos(lockedAngle) * clampedDist) * 10) / 10,
+            y: Math.round((anchor.y + Math.sin(lockedAngle) * clampedDist) * 10) / 10,
+          },
+          kind: 'ortho',
+        };
+      }
+    }
+
+    // Collect room vertices + furniture corners & wall polygon corners for crisp measure snapping
+    const extraPts: Point2D[] = [];
+    for (const w of activeFloor.walls) {
+      extraPts.push(...getWallPolygon(w));
+    }
+    for (const r of activeFloor.rooms) {
+      extraPts.push(...r.points);
+    }
+    for (const f of activeFloor.furniture) {
+      const rad = (f.rotation.z * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const hw = f.dimensions.w / 2;
+      const hd = f.dimensions.d / 2;
+      extraPts.push(
+        { x: f.position.x + (-hw * c - -hd * s), y: f.position.y + (-hw * s + -hd * c) },
+        { x: f.position.x + (hw * c - -hd * s), y: f.position.y + (hw * s + -hd * c) },
+        { x: f.position.x + (hw * c - hd * s), y: f.position.y + (hw * s + hd * c) },
+        { x: f.position.x + (-hw * c - hd * s), y: f.position.y + (-hw * s + hd * c) },
+      );
+    }
+
+    const base = computeMagneticSnap(rawWorld, activeFloor.walls, snap, {
+      anchorPoint: anchor,
+      snapRadiusCm: radius,
+      extraPoints: extraPts,
+    });
+    if (base.kind === 'endpoint' || base.kind === 'midpoint') {
+      return base;
+    }
+
+    // Snap onto nearest wall face edge if within radius
+    let bestWallFace: Point2D | null = null;
+    let bestDist = radius * 0.85;
+    for (const w of activeFloor.walls) {
+      const poly = getWallPolygon(w);
+      for (let i = 0; i < poly.length; i++) {
+        const proj = projectPointOntoSegment(rawWorld, poly[i]!, poly[(i + 1) % poly.length]!);
+        if (proj.distance <= bestDist) {
+          bestDist = proj.distance;
+          bestWallFace = proj.point;
+        }
+      }
+    }
+    if (bestWallFace) {
+      return {
+        point: {
+          x: Math.round(bestWallFace.x * 10) / 10,
+          y: Math.round(bestWallFace.y * 10) / 10,
+        },
+        kind: 'wall',
+      };
+    }
+    return base;
   };
 
   const scheduleCursorFeedback = useCallback(
@@ -1777,7 +2019,7 @@ export function Canvas2D() {
     };
   }, []);
 
-  const handleMouseMove = (_e: Konva.KonvaEventObject<MouseEvent>) => {
+  const handleMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
     // Active / pending pan camera updates are handled smoothly on window mousemove
     if (panRef.current.active) {
       return;
@@ -1866,6 +2108,20 @@ export function Canvas2D() {
 
     setHoveredMepNodeId(null);
 
+    if (activeTool === 'measure') {
+      const mAnchor =
+        measureSegment && measureSegment.end === null ? measureSegment.start : null;
+      const mSnapped = computeMeasureSnap(
+        rawWorld,
+        mAnchor,
+        e.evt.shiftKey || shiftPressedRef.current,
+      );
+      setHoverPoint(mSnapped.point);
+      setHoverSnapKind(mSnapped.kind);
+      scheduleCursorFeedback(mSnapped.point, mSnapped.kind);
+      return;
+    }
+
     const anchorForSnap =
       activeTool === 'wall'
         ? wallAnchor
@@ -1875,9 +2131,7 @@ export function Canvas2D() {
             ? routePolylinePts[routePolylinePts.length - 1] ?? null
             : activeTool === 'calibrate'
               ? calibrateStart
-              : activeTool === 'measure' && measureSegment && !measureSegment.end
-                ? measureSegment.start
-                : null;
+              : null;
 
     const effectiveSnap =
       activeTool === 'calibrate'
@@ -2050,10 +2304,21 @@ export function Canvas2D() {
 
       {/* Calibration helper pill */}
       {activeTool === 'calibrate' && (
-        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-sm border border-status-warn bg-amber-50 px-2.5 py-1.5 font-mono text-[11px] text-status-warn shadow-sm">
+        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-sm border border-status-warn bg-amber-50/95 px-2.5 py-1.5 font-mono text-[11px] text-status-warn shadow-sm">
           {calibrateStart
-            ? 'Calibrazione: clicca il secondo estremo della parete di riferimento.'
-            : 'Calibrazione: clicca il primo estremo di una parete con misura nota.'}
+            ? 'Calibrazione: clicca il secondo punto noto (B) · Esc annulla'
+            : 'Calibrazione: clicca il primo punto noto sul sottofondo (A) · Esc annulla'}
+        </div>
+      )}
+
+      {/* Free Measure tool helper pill */}
+      {activeTool === 'measure' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-sm border border-orange-300 bg-orange-50/95 px-2.5 py-1.5 font-mono text-[11px] text-orange-800 shadow-sm">
+          {!measureSegment
+            ? 'Misura libera: clicca il punto A · Shift blocca a 0°/45°/90° · Esc annulla'
+            : measureSegment.end === null
+              ? 'Misura libera: clicca il punto B · Shift blocca a 0°/45°/90° · Esc annulla'
+              : 'Misura fissata: clicca per una nuova misura · Esc cancella'}
         </div>
       )}
 
@@ -2141,6 +2406,18 @@ export function Canvas2D() {
           scale={camera.scale}
           width={size.width}
           height={size.height}
+        />
+
+        {/* Layer 1.5: Dedicated Local IndexedDB Survey Underlay (listening=false when locked) */}
+        <StaticUnderlayLayer2D
+          underlayImg={underlayImg}
+          underlay={activeFloor.underlay}
+          interactive={
+            activeTool === 'select' &&
+            !spacePressed &&
+            Boolean(activeFloor.underlay && !activeFloor.underlay.locked)
+          }
+          onDragEnd={(x, y) => updateFloorUnderlay({ x, y }, activeFloor.id)}
         />
 
         {/* Layer 2: Background Floorplan Image (memoized) */}
@@ -2624,12 +2901,15 @@ export function Canvas2D() {
                     node: e.target as Konva.Group,
                   };
                   setDraggingFurniture2D(true);
+                  updateDynamicRulersForDrag(item, e.target.x(), e.target.y(), item.rotation.z);
                 }}
                 onDragMove={(e) => {
                   const cur = draggingFurnitureRef.current;
+                  const liveRot = cur && cur.id === item.id ? cur.currentRotZ : item.rotation.z;
                   if (cur && cur.id === item.id && cur.currentRotZ !== item.rotation.z) {
                     setDragRotLabel({ rotZ: cur.currentRotZ, x: e.target.x(), y: e.target.y() });
                   }
+                  updateDynamicRulersForDrag(item, e.target.x(), e.target.y(), liveRot);
                 }}
                 onDragEnd={(e) => {
                   const raw = { x: e.target.x(), y: e.target.y() };
@@ -2645,6 +2925,7 @@ export function Canvas2D() {
                   draggingFurnitureRef.current = null;
                   setDragRotLabel(null);
                   setDraggingFurniture2D(false);
+                  clearDynamicRulers();
                   updateFurniture(item.id, {
                     position: {
                       ...item.position,
@@ -3226,69 +3507,219 @@ export function Canvas2D() {
             </Group>
           )}
 
-          {/* Live 2-Point Calibration Line */}
-          {activeTool === 'calibrate' && calibrateStart && hoverPoint && (
+          {/* Live 2-Point Calibration Crosshairs (A -> B) */}
+          {activeTool === 'calibrate' && hoverPoint && !calibrateStart && (
             <Group>
               <Line
-                points={[calibrateStart.x, calibrateStart.y, hoverPoint.x, hoverPoint.y]}
+                points={[hoverPoint.x - 10 / camera.scale, hoverPoint.y, hoverPoint.x + 10 / camera.scale, hoverPoint.y]}
                 stroke="#B45309"
-                strokeWidth={2 / camera.scale}
-                dash={[6 / camera.scale, 4 / camera.scale]}
+                strokeWidth={1.5 / camera.scale}
               />
-              <Circle
-                x={calibrateStart.x}
-                y={calibrateStart.y}
-                radius={5 / camera.scale}
-                fill="#B45309"
+              <Line
+                points={[hoverPoint.x, hoverPoint.y - 10 / camera.scale, hoverPoint.x, hoverPoint.y + 10 / camera.scale]}
+                stroke="#B45309"
+                strokeWidth={1.5 / camera.scale}
               />
               <Circle
                 x={hoverPoint.x}
                 y={hoverPoint.y}
                 radius={5 / camera.scale}
-                fill="#B45309"
+                stroke="#B45309"
+                strokeWidth={1.5 / camera.scale}
               />
               <Text
-                x={(calibrateStart.x + hoverPoint.x) / 2}
-                y={(calibrateStart.y + hoverPoint.y) / 2 - 18 / camera.scale}
-                text={`Riferimento: ${(distance2D(calibrateStart, hoverPoint) / 100).toFixed(2)} m`}
-                fontSize={12 / camera.scale}
+                x={hoverPoint.x + 8 / camera.scale}
+                y={hoverPoint.y - 14 / camera.scale}
+                text="A"
+                fontSize={11 / camera.scale}
                 fontFamily="JetBrains Mono, Consolas, monospace"
                 fontStyle="bold"
                 fill="#B45309"
               />
             </Group>
           )}
+          {activeTool === 'calibrate' && calibrateStart && hoverPoint && (() => {
+            const calDistCm = distance2D(calibrateStart, hoverPoint);
+            const midX = (calibrateStart.x + hoverPoint.x) / 2;
+            const midY = (calibrateStart.y + hoverPoint.y) / 2;
+            const pillText = `A → B: ${Math.round(calDistCm)} cm`;
+            const fontSize = 11 / camera.scale;
+            const pillW = (pillText.length * 6.8 + 14) / camera.scale;
+            const pillH = 20 / camera.scale;
+            const cross = 9 / camera.scale;
+            return (
+              <Group>
+                <Line
+                  points={[calibrateStart.x, calibrateStart.y, hoverPoint.x, hoverPoint.y]}
+                  stroke="#B45309"
+                  strokeWidth={2 / camera.scale}
+                  dash={[6 / camera.scale, 4 / camera.scale]}
+                />
+                {/* Crosshair A */}
+                <Line
+                  points={[calibrateStart.x - cross, calibrateStart.y, calibrateStart.x + cross, calibrateStart.y]}
+                  stroke="#B45309"
+                  strokeWidth={1.6 / camera.scale}
+                />
+                <Line
+                  points={[calibrateStart.x, calibrateStart.y - cross, calibrateStart.x, calibrateStart.y + cross]}
+                  stroke="#B45309"
+                  strokeWidth={1.6 / camera.scale}
+                />
+                <Circle
+                  x={calibrateStart.x}
+                  y={calibrateStart.y}
+                  radius={4.5 / camera.scale}
+                  fill="#FFFBEB"
+                  stroke="#B45309"
+                  strokeWidth={1.8 / camera.scale}
+                />
+                <Text
+                  x={calibrateStart.x + 7 / camera.scale}
+                  y={calibrateStart.y - 15 / camera.scale}
+                  text="A"
+                  fontSize={11 / camera.scale}
+                  fontFamily="JetBrains Mono, Consolas, monospace"
+                  fontStyle="bold"
+                  fill="#B45309"
+                />
+                {/* Crosshair B */}
+                <Line
+                  points={[hoverPoint.x - cross, hoverPoint.y, hoverPoint.x + cross, hoverPoint.y]}
+                  stroke="#B45309"
+                  strokeWidth={1.6 / camera.scale}
+                />
+                <Line
+                  points={[hoverPoint.x, hoverPoint.y - cross, hoverPoint.x, hoverPoint.y + cross]}
+                  stroke="#B45309"
+                  strokeWidth={1.6 / camera.scale}
+                />
+                <Circle
+                  x={hoverPoint.x}
+                  y={hoverPoint.y}
+                  radius={4.5 / camera.scale}
+                  fill="#B45309"
+                />
+                <Text
+                  x={hoverPoint.x + 7 / camera.scale}
+                  y={hoverPoint.y - 15 / camera.scale}
+                  text="B"
+                  fontSize={11 / camera.scale}
+                  fontFamily="JetBrains Mono, Consolas, monospace"
+                  fontStyle="bold"
+                  fill="#B45309"
+                />
+                <Rect
+                  x={midX - pillW / 2}
+                  y={midY - pillH - 8 / camera.scale}
+                  width={pillW}
+                  height={pillH}
+                  cornerRadius={3 / camera.scale}
+                  fill="#FFFBEB"
+                  stroke="#B45309"
+                  strokeWidth={1.2 / camera.scale}
+                />
+                <Text
+                  x={midX - pillW / 2}
+                  y={midY - pillH - 4 / camera.scale}
+                  width={pillW}
+                  align="center"
+                  text={pillText}
+                  fontSize={fontSize}
+                  fontFamily="JetBrains Mono, Consolas, monospace"
+                  fontStyle="bold"
+                  fill="#92400E"
+                />
+              </Group>
+            );
+          })()}
 
-          {/* Ruler Measurement Tool */}
+          {/* Free Measure Tool (2-point with ΔX, ΔY, angle badge & ticks) */}
           {activeTool === 'measure' && measureSegment && (measureSegment.end || hoverPoint) && (
             (() => {
               const endPt = measureSegment.end ?? hoverPoint!;
-              const dist = distance2D(measureSegment.start, endPt);
-              const dx = Math.abs(endPt.x - measureSegment.start.x);
-              const dy = Math.abs(endPt.y - measureSegment.start.y);
+              const rawDx = endPt.x - measureSegment.start.x;
+              const rawDy = endPt.y - measureSegment.start.y;
+              const dist = Math.hypot(rawDx, rawDy);
+              const dx = Math.abs(rawDx);
+              const dy = Math.abs(rawDy);
+              // Display angle in [0°, 180°] relative to horizontal axis
+              const angleDeg = dist > 0.01 ? (Math.atan2(-rawDy, rawDx) * 180) / Math.PI : 0;
+              const normAngle = Math.round(((angleDeg % 360) + 360) % 360 * 10) / 10;
+              const midX = (measureSegment.start.x + endPt.x) / 2;
+              const midY = (measureSegment.start.y + endPt.y) / 2;
+              const tickLen = 6 / camera.scale;
+              const ux = dist > 0.01 ? rawDx / dist : 1;
+              const uy = dist > 0.01 ? rawDy / dist : 0;
+              const nx = -uy;
+              const ny = ux;
+              const labelText = `${formatLength(dist, unit)}  ·  ΔX ${Math.round(dx)}  ·  ΔY ${Math.round(dy)} cm  ·  ${normAngle.toFixed(1)}°`;
+              const fontSize = 11 / camera.scale;
+              const pillW = (labelText.length * 6.4 + 16) / camera.scale;
+              const pillH = 22 / camera.scale;
               return (
                 <Group>
                   <Line
                     points={[measureSegment.start.x, measureSegment.start.y, endPt.x, endPt.y]}
                     stroke="#EA580C"
                     strokeWidth={2 / camera.scale}
-                    dash={[5 / camera.scale, 3 / camera.scale]}
+                    dash={measureSegment.end ? undefined : [6 / camera.scale, 3.5 / camera.scale]}
+                  />
+                  {/* Perpendicular end ticks */}
+                  <Line
+                    points={[
+                      measureSegment.start.x - nx * tickLen,
+                      measureSegment.start.y - ny * tickLen,
+                      measureSegment.start.x + nx * tickLen,
+                      measureSegment.start.y + ny * tickLen,
+                    ]}
+                    stroke="#EA580C"
+                    strokeWidth={1.8 / camera.scale}
+                  />
+                  <Line
+                    points={[
+                      endPt.x - nx * tickLen,
+                      endPt.y - ny * tickLen,
+                      endPt.x + nx * tickLen,
+                      endPt.y + ny * tickLen,
+                    ]}
+                    stroke="#EA580C"
+                    strokeWidth={1.8 / camera.scale}
                   />
                   <Circle
                     x={measureSegment.start.x}
                     y={measureSegment.start.y}
                     radius={4 / camera.scale}
+                    fill="#FFF7ED"
+                    stroke="#EA580C"
+                    strokeWidth={1.8 / camera.scale}
+                  />
+                  <Circle
+                    x={endPt.x}
+                    y={endPt.y}
+                    radius={4 / camera.scale}
                     fill="#EA580C"
                   />
-                  <Circle x={endPt.x} y={endPt.y} radius={4 / camera.scale} fill="#EA580C" />
+                  <Rect
+                    x={midX - pillW / 2}
+                    y={midY - pillH - 10 / camera.scale}
+                    width={pillW}
+                    height={pillH}
+                    cornerRadius={3 / camera.scale}
+                    fill="#FFF7ED"
+                    stroke="#EA580C"
+                    strokeWidth={1.2 / camera.scale}
+                  />
                   <Text
-                    x={(measureSegment.start.x + endPt.x) / 2}
-                    y={(measureSegment.start.y + endPt.y) / 2 - 20 / camera.scale}
-                    text={`${formatLength(dist, unit)}  (ΔX ${Math.round(dx)} · ΔY ${Math.round(dy)} cm)`}
-                    fontSize={12 / camera.scale}
+                    x={midX - pillW / 2}
+                    y={midY - pillH - 5 / camera.scale}
+                    width={pillW}
+                    align="center"
+                    text={labelText}
+                    fontSize={fontSize}
                     fontFamily="JetBrains Mono, Consolas, monospace"
                     fontStyle="bold"
-                    fill="#EA580C"
+                    fill="#C2410C"
                   />
                 </Group>
               );
@@ -3519,6 +3950,113 @@ export function Canvas2D() {
               )}
             </Group>
           )}
+        </Layer>
+
+        {/* Layer 6: Zero-Rerender 60 FPS Dynamic Distance Rulers during 2D Furniture Drag */}
+        <Layer ref={dynamicRulersLayerRef} listening={false}>
+          <Shape
+            listening={false}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
+            sceneFunc={(ctx) => {
+              const segs = dynamicRulersRef.current;
+              if (!segs || segs.length === 0) return;
+
+              const sc = camera.scale;
+              const invSc = 1 / sc;
+              const tick = 4.5 * invSc;
+              const fontPx = 10.5 * invSc;
+              const padX = 5 * invSc;
+              const pillH = 17 * invSc;
+              const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
+
+              ctx.save();
+              ctx.font = `600 ${fontPx}px "JetBrains Mono", Consolas, monospace`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+
+              for (let i = 0; i < segs.length; i++) {
+                const seg = segs[i]!;
+                const isHoriz = seg.side === 'left' || seg.side === 'right';
+                const color = seg.targetKind === 'wall' ? '#EA580C' : '#0284C7';
+
+                // Dimension line + perpendicular end ticks
+                ctx.beginPath();
+                ctx.moveTo(seg.x1, seg.y1);
+                ctx.lineTo(seg.x2, seg.y2);
+                if (isHoriz) {
+                  ctx.moveTo(seg.x1, seg.y1 - tick);
+                  ctx.lineTo(seg.x1, seg.y1 + tick);
+                  ctx.moveTo(seg.x2, seg.y2 - tick);
+                  ctx.lineTo(seg.x2, seg.y2 + tick);
+                } else {
+                  ctx.moveTo(seg.x1 - tick, seg.y1);
+                  ctx.lineTo(seg.x1 + tick, seg.y1);
+                  ctx.moveTo(seg.x2 - tick, seg.y2);
+                  ctx.lineTo(seg.x2 + tick, seg.y2);
+                }
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1.25 * invSc;
+                ctx.stroke();
+
+                // Dimension pill (offset cleanly for short gaps < 18 cm to avoid crowding/overlap)
+                const label = `${Math.round(seg.distanceCm)} cm`;
+                const textW = ctx.measureText(label).width;
+                const pillW = textW + padX * 2;
+                let cx = (seg.x1 + seg.x2) / 2;
+                let cy = (seg.y1 + seg.y2) / 2;
+
+                if (seg.distanceCm < 18) {
+                  if (isHoriz) {
+                    cy -= pillH * 0.85;
+                  } else {
+                    cx += pillW * 0.72;
+                  }
+                }
+
+                const box = {
+                  x1: cx - pillW / 2,
+                  y1: cy - pillH / 2,
+                  x2: cx + pillW / 2,
+                  y2: cy + pillH / 2,
+                };
+                const overlaps = placedBoxes.some(
+                  (b) =>
+                    !(
+                      box.x2 < b.x1 - 2 * invSc ||
+                      box.x1 > b.x2 + 2 * invSc ||
+                      box.y2 < b.y1 - 2 * invSc ||
+                      box.y1 > b.y2 + 2 * invSc
+                    ),
+                );
+                if (overlaps) continue;
+                placedBoxes.push(box);
+
+                const r = 3 * invSc;
+                ctx.beginPath();
+                ctx.moveTo(box.x1 + r, box.y1);
+                ctx.lineTo(box.x2 - r, box.y1);
+                ctx.quadraticCurveTo(box.x2, box.y1, box.x2, box.y1 + r);
+                ctx.lineTo(box.x2, box.y2 - r);
+                ctx.quadraticCurveTo(box.x2, box.y2, box.x2 - r, box.y2);
+                ctx.lineTo(box.x1 + r, box.y2);
+                ctx.quadraticCurveTo(box.x1, box.y2, box.x1, box.y2 - r);
+                ctx.lineTo(box.x1, box.y1 + r);
+                ctx.quadraticCurveTo(box.x1, box.y1, box.x1 + r, box.y1);
+                ctx.closePath();
+
+                ctx.fillStyle = seg.targetKind === 'wall' ? '#FFF7ED' : '#F0F9FF';
+                ctx.fill();
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1 * invSc;
+                ctx.stroke();
+
+                ctx.fillStyle = seg.targetKind === 'wall' ? '#C2410C' : '#0369A1';
+                ctx.fillText(label, cx, cy + 0.5 * invSc);
+              }
+              ctx.restore();
+            }}
+          />
         </Layer>
       </Stage>
     </div>

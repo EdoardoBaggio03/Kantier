@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Layer, Line, Shape, Image as KonvaImage } from 'react-konva';
 import { getWallPolygon } from '@/engine/geometry';
-import type { FloorLevel, LayerState, MepRoute } from '@/types/project';
+import type { FloorLevel, FloorUnderlay, LayerState, MepRoute } from '@/types/project';
 
 /**
  * Layer 1: Adaptive CAD metric drafting grid + world origin axes.
@@ -128,6 +128,52 @@ export const StaticFloorplanLayer2D = memo(function StaticFloorplanLayer2D({
           }}
         />
       )}
+    </Layer>
+  );
+});
+
+/**
+ * Dedicated bottom layer for the local IndexedDB-backed calibratable FloorUnderlay.
+ * Strictly `listening={false}` whenever locked, hidden, or outside Select mode so it
+ * never intercepts room selection, 2D pan, context menu, or wall drafting.
+ */
+export const StaticUnderlayLayer2D = memo(function StaticUnderlayLayer2D({
+  underlayImg,
+  underlay,
+  interactive,
+  onDragEnd,
+}: {
+  underlayImg: HTMLImageElement | null;
+  underlay: FloorUnderlay | undefined;
+  interactive: boolean;
+  onDragEnd: (x: number, y: number) => void;
+}) {
+  if (!underlay || !underlay.visible || !underlayImg) return null;
+  const worldWidth = underlay.widthPx * underlay.cmPerPx;
+  const worldHeight = underlay.heightPx * underlay.cmPerPx;
+  if (worldWidth <= 0 || worldHeight <= 0) return null;
+
+  return (
+    <Layer listening={interactive}>
+      <KonvaImage
+        image={underlayImg}
+        x={underlay.x}
+        y={underlay.y}
+        width={worldWidth}
+        height={worldHeight}
+        rotation={underlay.rotation}
+        opacity={underlay.opacity}
+        draggable={interactive}
+        listening={interactive}
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
+        onDragEnd={(e) => {
+          onDragEnd(
+            Math.round(e.target.x() * 10) / 10,
+            Math.round(e.target.y() * 10) / 10,
+          );
+        }}
+      />
     </Layer>
   );
 });

@@ -69,6 +69,8 @@ export interface UiStore {
   zoomPercent: number;
   resetViewCounter: number;
   showGhostFloor2D: boolean;
+  showDynamicRulers: boolean;
+  focusTargetRequest: { floorId?: string; target: SelectionTarget; seq: number } | null;
 
   // Placement rotation, clipboard, context menu & inspector focus
   placementRotation: number;
@@ -138,6 +140,9 @@ export interface UiStore {
   setZoomPercent: (zoomPercent: number) => void;
   triggerResetView: () => void;
   setShowGhostFloor2D: (show: boolean) => void;
+  setShowDynamicRulers: (show: boolean) => void;
+  toggleDynamicRulers: () => void;
+  requestFocusTarget: (target: SelectionTarget, floorId?: string) => void;
 
   setPlacementRotation: (deg: number) => void;
   rotatePlacement: (deltaDeg: number) => void;
@@ -187,6 +192,26 @@ export interface UiStore {
 let notifyTimer: number | null = null;
 
 const RENDER_QUALITY_STORAGE_KEY = 'kantier.renderQuality3d';
+const DYNAMIC_RULERS_STORAGE_KEY = 'kantier.showDynamicRulers';
+
+function readSavedDynamicRulers(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(DYNAMIC_RULERS_STORAGE_KEY);
+    return raw === 'false' ? false : true;
+  } catch {
+    return true;
+  }
+}
+
+function persistDynamicRulers(show: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DYNAMIC_RULERS_STORAGE_KEY, show ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 function readSavedRenderQuality(): RenderStyle3D {
   if (typeof window === 'undefined') return 'simple';
@@ -258,6 +283,8 @@ export const useUiStore = create<UiStore>((set) => ({
   zoomPercent: 100,
   resetViewCounter: 0,
   showGhostFloor2D: false,
+  showDynamicRulers: readSavedDynamicRulers(),
+  focusTargetRequest: null,
 
   placementRotation: 0,
   isDraggingFurniture2D: false,
@@ -362,6 +389,24 @@ export const useUiStore = create<UiStore>((set) => ({
   setZoomPercent: (zoomPercent) => set({ zoomPercent }),
   triggerResetView: () => set((state) => ({ resetViewCounter: state.resetViewCounter + 1 })),
   setShowGhostFloor2D: (showGhostFloor2D) => set({ showGhostFloor2D }),
+  setShowDynamicRulers: (showDynamicRulers) => {
+    persistDynamicRulers(showDynamicRulers);
+    set({ showDynamicRulers });
+  },
+  toggleDynamicRulers: () =>
+    set((state) => {
+      const next = !state.showDynamicRulers;
+      persistDynamicRulers(next);
+      return { showDynamicRulers: next };
+    }),
+  requestFocusTarget: (target, floorId) =>
+    set((state) => ({
+      focusTargetRequest: {
+        target,
+        floorId,
+        seq: (state.focusTargetRequest?.seq ?? 0) + 1,
+      },
+    })),
 
   setPlacementRotation: (deg) =>
     set({ placementRotation: ((Math.round(deg) % 360) + 360) % 360 }),

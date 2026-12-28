@@ -7,7 +7,7 @@ import type {
   Room,
   Wall,
 } from '@/types/project';
-import type { ComplianceIssue } from '@/types/compliance';
+import type { ComplianceCategory, ComplianceIssue } from '@/types/compliance';
 import {
   computePolygonAreaSqm,
   projectPointOntoSegment,
@@ -18,6 +18,16 @@ import {
   detectMepClashes,
   findRoomAtPoint,
 } from '@/engine/mepRouting';
+import { evaluateFloorErgonomics } from '@/engine/ergonomics';
+import {
+  evaluateFloorStructuralClashes,
+  evaluateInterFloorDrainStacks,
+} from '@/engine/structuralClash';
+
+export function getIssueCategory(issue: ComplianceIssue): ComplianceCategory {
+  if (issue.category) return issue.category;
+  return issue.standard === 'CLASH' ? 'clash' : 'normative';
+}
 
 export function getFloorShortLabel(floor: FloorLevel, index: number): string {
   const lower = floor.name.toLowerCase();
@@ -111,6 +121,15 @@ function evaluateFloorCompliance(
   if (includeFurnitureClashes && floor.furniture.length > 0) {
     const furnClashes = detectFurnitureClashes(floor, floorLabel);
     issues.push(...furnClashes.issues);
+  }
+
+  // 0b. Structural & window MEP clashes (warning / info only)
+  issues.push(...evaluateFloorStructuralClashes(floor, floorLabel));
+
+  // 0c. Residential ergonomics & clearance checks (warning / info only)
+  if (floor.furniture.length > 0) {
+    const ergo = evaluateFloorErgonomics(floor, floorLabel);
+    issues.push(...ergo.issues);
   }
 
   const wallById = new Map<string, Wall>();
@@ -415,6 +434,9 @@ export function evaluateCompliance(
     const label = getFloorShortLabel(floor, idx);
     issues.push(...evaluateFloorCompliance(floor, label, includeFurnitureClashes, hasGas));
   });
+
+  // Inter-floor vertical drain stack clash checks (multi-floor projects)
+  issues.push(...evaluateInterFloorDrainStacks(project, getFloorShortLabel));
 
   // Building-wide electrical panel & circuit separation checks (CEI 64-8)
   const allElecNodes = project.floors.flatMap((f, idx) =>

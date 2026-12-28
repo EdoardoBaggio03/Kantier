@@ -3,6 +3,7 @@ import {
   Magnet,
   Grid,
   CornerDownRight,
+  Ruler,
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
@@ -104,6 +105,8 @@ export function StatusBar() {
   const zoomPercent = useUiStore((s) => s.zoomPercent);
   const snap = useUiStore((s) => s.snap);
   const updateSnap = useUiStore((s) => s.updateSnap);
+  const showDynamicRulers = useUiStore((s) => s.showDynamicRulers);
+  const toggleDynamicRulers = useUiStore((s) => s.toggleDynamicRulers);
   const setActiveTab = useUiStore((s) => s.setActiveTab);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const activeTool = useUiStore((s) => s.activeTool);
@@ -203,6 +206,20 @@ export function StatusBar() {
         >
           <CornerDownRight className="h-3 w-3" />
           <span>ORTO</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleDynamicRulers}
+          title="Mostra/nascondi righelli dinamici di distanza durante il trascinamento arredi in 2D"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            showDynamicRulers
+              ? 'border-canvas-borderStrong bg-canvas-surface text-ink-primary'
+              : 'border-canvas-border bg-transparent text-ink-muted'
+          }`}
+        >
+          <Ruler className="h-3 w-3" />
+          <span>QUOTE</span>
         </button>
 
         <span className="text-canvas-borderStrong mx-1 hidden lg:inline">|</span>

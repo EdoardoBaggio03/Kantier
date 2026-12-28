@@ -9,8 +9,13 @@ import {
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
-import { evaluateCompliance, summarizeCompliance } from '@/engine/compliance';
+import {
+  evaluateCompliance,
+  getIssueCategory,
+  summarizeCompliance,
+} from '@/engine/compliance';
 import type {
+  ComplianceCategory,
   ComplianceIssue,
   ComplianceSeverity,
   ComplianceStandard,
@@ -20,7 +25,14 @@ const STANDARD_LABELS: Record<ComplianceStandard, string> = {
   'CEI 64-8': 'CEI 64-8 (Elettrico)',
   'UNI 7129': 'UNI 7129 (Gas)',
   'DM 05/07/1975': 'DM 05/07/1975 (Igienico-Sanitario)',
-  CLASH: 'Interferenze 3D',
+  ERGONOMIA: 'Ergonomia & Ingombri',
+  CLASH: 'Clash Impianti / Struttura',
+};
+
+const CATEGORY_LABELS: Record<ComplianceCategory, string> = {
+  normative: 'Normativa',
+  ergonomics: 'Ergonomia',
+  clash: 'Clash',
 };
 
 const SEVERITY_SORT: Record<ComplianceSeverity, number> = {
@@ -36,9 +48,11 @@ export function CompliancePanel() {
   const setActiveTab = useUiStore((s) => s.setActiveTab);
   const setActiveTool = useUiStore((s) => s.setActiveTool);
   const setActiveFloorId = useUiStore((s) => s.setActiveFloorId);
+  const requestFocusTarget = useUiStore((s) => s.requestFocusTarget);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const setCheckFurnitureClashes = useUiStore((s) => s.setCheckFurnitureClashes);
 
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ComplianceCategory>('all');
   const [severityFilter, setSeverityFilter] = useState<'all' | ComplianceSeverity>('all');
   const [standardFilter, setStandardFilter] = useState<'all' | ComplianceStandard>('all');
 
@@ -48,15 +62,29 @@ export function CompliancePanel() {
   );
   const summary = useMemo(() => summarizeCompliance(issues), [issues]);
 
+  const categoryCounts = useMemo(() => {
+    let normative = 0;
+    let ergonomics = 0;
+    let clash = 0;
+    for (const issue of issues) {
+      const cat = getIssueCategory(issue);
+      if (cat === 'ergonomics') ergonomics += 1;
+      else if (cat === 'clash') clash += 1;
+      else normative += 1;
+    }
+    return { all: issues.length, normative, ergonomics, clash };
+  }, [issues]);
+
   const filteredIssues = useMemo(() => {
     return issues
       .filter((issue) => {
+        if (categoryFilter !== 'all' && getIssueCategory(issue) !== categoryFilter) return false;
         if (severityFilter !== 'all' && issue.severity !== severityFilter) return false;
         if (standardFilter !== 'all' && issue.standard !== standardFilter) return false;
         return true;
       })
       .sort((a, b) => SEVERITY_SORT[a.severity] - SEVERITY_SORT[b.severity]);
-  }, [issues, severityFilter, standardFilter]);
+  }, [issues, categoryFilter, severityFilter, standardFilter]);
 
   const handleInspectIssue = (issue: ComplianceIssue) => {
     if (!issue.target) return;
@@ -65,6 +93,7 @@ export function CompliancePanel() {
     }
     setActiveTool('select');
     setSelection(issue.target);
+    requestFocusTarget(issue.target, issue.floorId);
     setActiveTab('project');
   };
 
@@ -121,12 +150,45 @@ export function CompliancePanel() {
           </p>
         </div>
 
-        {/* Filter Bar */}
+        {/* Category Filter Chips: Tutti | Normativa | Ergonomia | Clash */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { id: 'all', label: 'Tutti', count: categoryCounts.all },
+                { id: 'normative', label: 'Normativa', count: categoryCounts.normative },
+                { id: 'ergonomics', label: 'Ergonomia', count: categoryCounts.ergonomics },
+                { id: 'clash', label: 'Clash', count: categoryCounts.clash },
+              ] as const
+            ).map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  categoryFilter === cat.id
+                    ? 'border-ink-primary bg-ink-primary text-white'
+                    : 'border-canvas-border bg-canvas-bg text-ink-secondary hover:border-canvas-borderStrong hover:text-ink-primary'
+                }`}
+              >
+                <span>{cat.label}</span>
+                <span
+                  className={`rounded-[2px] px-1 py-0.5 font-mono text-[10px] tabular-nums leading-none ${
+                    categoryFilter === cat.id
+                      ? 'bg-white/20 text-white'
+                      : 'bg-canvas-panel text-ink-muted'
+                  }`}
+                >
+                  {cat.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-center gap-1">
             {(
               [
-                { id: 'all', label: `Tutti (${issues.length})` },
+                { id: 'all', label: `Tutte (${issues.length})` },
                 { id: 'error', label: `Errori (${summary.errors})` },
                 { id: 'warning', label: `Avvisi (${summary.warnings})` },
                 { id: 'info', label: `Info (${summary.info})` },
@@ -137,20 +199,23 @@ export function CompliancePanel() {
                 key={f.id}
                 type="button"
                 onClick={() => setSeverityFilter(f.id)}
-                className={`rounded-sm border px-2.5 py-1 text-xs transition-colors ${
+                className={`rounded-sm border px-2 py-1 text-[11px] transition-colors ${
                   severityFilter === f.id
-                    ? 'border-ink-primary bg-ink-primary text-white font-medium'
-                    : 'border-canvas-border bg-canvas-bg text-ink-secondary hover:text-ink-primary'
+                    ? 'border-ink-primary bg-canvas-panel font-semibold text-ink-primary'
+                    : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:text-ink-primary'
                 }`}
               >
                 {f.label}
               </button>
             ))}
           </div>
+        </div>
 
+        {/* Standard Filter Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1">
             {(
-              ['all', 'CEI 64-8', 'UNI 7129', 'DM 05/07/1975', 'CLASH'] as const
+              ['all', 'CEI 64-8', 'UNI 7129', 'DM 05/07/1975', 'ERGONOMIA', 'CLASH'] as const
             ).map((std) => (
               <button
                 key={std}
@@ -250,11 +315,14 @@ export function CompliancePanel() {
                     </div>
 
                     <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${badgeClass}`}
                         >
                           {issue.standard}
+                        </span>
+                        <span className="rounded-sm border border-canvas-border bg-canvas-panel px-1.5 py-0.5 font-mono text-[9px] uppercase text-ink-muted">
+                          {CATEGORY_LABELS[getIssueCategory(issue)]}
                         </span>
                         <h3 className="text-xs font-semibold text-ink-primary">
                           {issue.title}

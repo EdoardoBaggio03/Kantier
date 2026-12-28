@@ -1,62 +1,85 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { Scaling, X } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import { getActiveFloor } from '@/data/defaults';
+import { NumericInput } from '@/components/ui/NumericInput';
 
 export function CalibrationModal() {
   const pendingCalibration = useUiStore((s) => s.pendingCalibration);
   const setPendingCalibration = useUiStore((s) => s.setPendingCalibration);
   const setActiveTool = useUiStore((s) => s.setActiveTool);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
   const notify = useUiStore((s) => s.notify);
 
+  const calibrateFloorUnderlay = useProjectStore((s) => s.calibrateFloorUnderlay);
   const calibrateFloorplan = useProjectStore((s) => s.calibrateFloorplan);
-  const [metersInput, setMetersInput] = useState('4.00');
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [cmValue, setCmValue] = useState<number>(400);
 
   useEffect(() => {
     if (pendingCalibration) {
-      const currentM = (pendingCalibration.distanceCm / 100).toFixed(2);
-      setMetersInput(currentM);
-      window.setTimeout(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }, 20);
+      const initialCm = Math.max(5, Math.round(pendingCalibration.distanceCm * 10) / 10);
+      setCmValue(initialCm);
     }
   }, [pendingCalibration]);
 
+  useEffect(() => {
+    if (!pendingCalibration) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingCalibration(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingCalibration, setPendingCalibration]);
+
   if (!pendingCalibration) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = metersInput.replace(',', '.').trim();
-    const realMeters = Number(normalized);
-    if (!Number.isFinite(realMeters) || realMeters <= 0.05 || realMeters > 500) {
-      notify('Inserisci una misura reale valida in metri (es. 4.20).', 'warn');
+  const applyCalibration = (realCm: number) => {
+    if (!Number.isFinite(realCm) || realCm < 5 || realCm > 50_000) {
+      notify('Inserisci una distanza reale valida in cm (es. 420).', 'warn');
       return;
     }
 
-    calibrateFloorplan(pendingCalibration.start, pendingCalibration.end, realMeters);
-    const activeFloor = getActiveFloor(
-      useProjectStore.getState().project,
-      useUiStore.getState().activeFloorId,
-    );
-    const updatedScale = activeFloor.floorplan.pixelsPerMeter;
+    const activeFloor = getActiveFloor(useProjectStore.getState().project, activeFloorId);
+    if (activeFloor.underlay) {
+      calibrateFloorUnderlay(pendingCalibration.start, pendingCalibration.end, realCm, activeFloor.id);
+      setPendingCalibration(null);
+      setActiveTool('select');
+      notify(`Sottofondo calibrato (${Math.round(realCm)} cm · posizione bloccata).`);
+      return;
+    }
+
+    // Backwards-compatible legacy FloorplanBackground calibration
+    calibrateFloorplan(pendingCalibration.start, pendingCalibration.end, realCm / 100, activeFloor.id);
+    const updated = getActiveFloor(useProjectStore.getState().project, activeFloorId);
     setPendingCalibration(null);
-    setActiveTool('wall');
+    setActiveTool('select');
     notify(
-      `Scala calibrata su ${realMeters.toFixed(2)} m (${updatedScale.toFixed(1)} px/m). Strumento Muro attivo.`,
+      `Scala calibrata su ${(realCm / 100).toFixed(2)} m (${updated.floorplan.pixelsPerMeter.toFixed(1)} px/m).`,
     );
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    applyCalibration(cmValue);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/35 backdrop-blur-[1px]">
-      <div className="w-full max-w-sm border border-canvas-borderStrong bg-canvas-surface shadow-lg">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink-primary/35 backdrop-blur-[1px]"
+      onClick={() => setPendingCalibration(null)}
+    >
+      <div
+        className="w-full max-w-sm rounded-sm border border-canvas-borderStrong bg-canvas-surface shadow-lg"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-canvas-border bg-canvas-panel px-4 py-2.5">
           <div className="flex items-center gap-2">
             <Scaling className="h-4 w-4 text-ink-primary" />
             <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-ink-primary">
-              Calibrazione Scala Planimetria
+              Calibrazione a 2 Punti
             </h3>
           </div>
           <button
@@ -71,29 +94,34 @@ export function CalibrationModal() {
 
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           <p className="text-xs leading-relaxed text-ink-secondary">
-            Hai tracciato un segmento di riferimento pari a{' '}
-            <span className="font-mono font-semibold text-ink-primary">
-              {(pendingCalibration.distanceCm / 100).toFixed(2)} m
+            Distanza attuale tra <strong className="font-mono text-ink-primary">A</strong> e{' '}
+            <strong className="font-mono text-ink-primary">B</strong>:{' '}
+            <span className="font-mono font-semibold text-ink-primary tabular-nums">
+              {Math.round(pendingCalibration.distanceCm)} cm
             </span>{' '}
-            nella scala attuale. Inserisci la lunghezza reale della parete:
+            ({(pendingCalibration.distanceCm / 100).toFixed(2)} m). Inserisci la distanza reale:
           </p>
 
           <label className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-ink-primary">
-              Misura reale (metri)
+              Distanza reale (cm)
             </span>
-            <div className="flex items-center border border-ink-primary bg-canvas-bg rounded-sm">
-              <input
-                ref={inputRef}
-                type="text"
-                inputMode="decimal"
-                value={metersInput}
-                onChange={(e) => setMetersInput(e.target.value)}
-                placeholder="es. 4.20"
-                className="w-full bg-transparent px-3 py-2 font-mono text-sm font-semibold text-ink-primary focus:outline-none tabular-nums"
-              />
-              <span className="pr-3 font-mono text-xs text-ink-muted">m</span>
-            </div>
+            <NumericInput
+              value={cmValue}
+              onChange={setCmValue}
+              onSubmit={applyCalibration}
+              min={5}
+              max={50000}
+              step={1}
+              precision={1}
+              unit="cm"
+              placeholder="es. 420"
+              selectOnFocus
+              autoFocus
+              aria-label="Distanza reale in cm"
+              className="flex items-center border border-ink-primary bg-canvas-bg rounded-sm"
+              inputClassName="w-full bg-transparent px-3 py-2 font-mono text-sm font-semibold text-ink-primary focus:outline-none tabular-nums"
+            />
           </label>
 
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -108,7 +136,7 @@ export function CalibrationModal() {
               type="submit"
               className="rounded-sm bg-ink-primary px-3.5 py-1.5 text-xs font-medium text-white hover:bg-layer-structure"
             >
-              Applica Scala
+              Calibra
             </button>
           </div>
         </form>

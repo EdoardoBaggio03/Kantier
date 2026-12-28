@@ -3,6 +3,7 @@ import { temporal } from 'zundo';
 import type {
   FloorLevel,
   FloorplanBackground,
+  FloorUnderlay,
   FurnitureItem,
   KantierProject,
   LayerId,
@@ -22,6 +23,7 @@ import {
   migrateProject,
 } from '@/data/defaults';
 import { createId, distance2D, wallLength } from '@/engine/geometry';
+import { computeUnderlayCalibration } from '@/engine/underlayMath';
 import { useUiStore } from '@/store/useUiStore';
 
 export const STORAGE_KEY_V2 = 'kantier_autosave_v2';
@@ -88,6 +90,12 @@ export interface ProjectStore {
   setFloorplan: (patch: Partial<FloorplanBackground>, floorId?: string) => void;
   clearFloorplan: (floorId?: string) => void;
   calibrateFloorplan: (p1: Point2D, p2: Point2D, realMeters: number, floorId?: string) => void;
+
+  // Local IndexedDB Underlay actions (each atomic = 1 zundo Undo/Redo step)
+  setFloorUnderlay: (underlay: FloorUnderlay, floorId?: string) => void;
+  updateFloorUnderlay: (patch: Partial<FloorUnderlay>, floorId?: string) => void;
+  removeFloorUnderlay: (floorId?: string) => void;
+  calibrateFloorUnderlay: (p1: Point2D, p2: Point2D, realCm: number, floorId?: string) => void;
 
   // Layer actions (shared across project)
   toggleLayerVisibility: (layerId: LayerId) => void;
@@ -249,6 +257,51 @@ export const useProjectStore = create<ProjectStore>()(
                 },
               };
             }),
+          };
+        }),
+
+      setFloorUnderlay: (underlay, floorId) =>
+        set((state) => ({
+          project: updateFloor(state.project, floorId, (fl) => ({
+            ...fl,
+            underlay,
+          })),
+        })),
+
+      updateFloorUnderlay: (patch, floorId) =>
+        set((state) => ({
+          project: updateFloor(state.project, floorId, (fl) => {
+            if (!fl.underlay) return fl;
+            return {
+              ...fl,
+              underlay: { ...fl.underlay, ...patch },
+            };
+          }),
+        })),
+
+      removeFloorUnderlay: (floorId) =>
+        set((state) => ({
+          project: updateFloor(state.project, floorId, (fl) => {
+            if (!fl.underlay) return fl;
+            const nextFloor: FloorLevel = { ...fl };
+            delete nextFloor.underlay;
+            return nextFloor;
+          }),
+        })),
+
+      calibrateFloorUnderlay: (p1, p2, realCm, floorId) =>
+        set((state) => {
+          const targetId = floorId ?? useUiStore.getState().activeFloorId;
+          const floor =
+            state.project.floors.find((f) => f.id === targetId) ?? state.project.floors[0];
+          if (!floor?.underlay) return state;
+          const calibrated = computeUnderlayCalibration(floor.underlay, p1, p2, realCm);
+          if (!calibrated) return state;
+          return {
+            project: updateFloor(state.project, floorId, (fl) => ({
+              ...fl,
+              underlay: calibrated,
+            })),
           };
         }),
 

@@ -292,6 +292,26 @@ export interface Staircase {
   guardrailsUpper?: { start: Point2D; end: Point2D }[];
 }
 
+export interface FloorUnderlay {
+  imageId: string;
+  name: string;
+  widthPx: number;
+  heightPx: number;
+  cmPerPx: number;
+  /** World X origin in cm */
+  x: number;
+  /** World Y origin in cm */
+  y: number;
+  /** Clockwise rotation in degrees (0, 90, 180, 270 or free) */
+  rotation: number;
+  /** Opacity in [0.1, 1.0] (default 0.45) */
+  opacity: number;
+  /** Default true */
+  visible: boolean;
+  /** Default true after import/calibration */
+  locked: boolean;
+}
+
 export interface FloorLevel {
   id: string;
   name: string;
@@ -304,6 +324,8 @@ export interface FloorLevel {
   /** Optional slab hole cutouts (cm) for stairwells or double-height voids */
   slabCutouts?: Point2D[][];
   floorplan: FloorplanBackground;
+  /** Local IndexedDB-backed calibratable survey underlay (never embedded as base64 in JSON) */
+  underlay?: FloorUnderlay;
   walls: Wall[];
   openings: Opening[];
   rooms: Room[];

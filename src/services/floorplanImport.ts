@@ -1,8 +1,17 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+let legacyPdfWorkerReady = false;
 
-// Offline-first PDF.js worker bundled locally by Vite (zero external CDN dependency)
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+async function loadPdfJsLazy() {
+  const [pdfjsLib, workerMod] = await Promise.all([
+    import('pdfjs-dist'),
+    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  ]);
+  if (!legacyPdfWorkerReady) {
+    // Offline-first PDF.js worker bundled locally by Vite (zero external CDN dependency)
+    pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+    legacyPdfWorkerReady = true;
+  }
+  return pdfjsLib;
+}
 
 export interface ImportedFloorplan {
   dataUrl: string;
@@ -36,6 +45,7 @@ function loadImageDimensions(dataUrl: string): Promise<{ width: number; height: 
 }
 
 async function renderPdfFirstPage(file: File): Promise<ImportedFloorplan> {
+  const pdfjsLib = await loadPdfJsLazy();
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
   let pdf: Awaited<typeof loadingTask.promise> | null = null;

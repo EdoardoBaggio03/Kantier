@@ -6,7 +6,6 @@ import {
   Save,
   Undo2,
   Redo2,
-  ImagePlus,
   Square,
   Box,
   Columns2,
@@ -38,9 +37,8 @@ import {
 import {
   openProjectFromFile,
   saveProjectToFile,
-  triggerFloorplanPicker,
 } from '@/services/fileIO';
-import { importFloorplanFile } from '@/services/floorplanImport';
+import { UnderlayPopover } from '@/components/layout/UnderlayPopover';
 import type { AppModuleTab, ViewMode } from '@/types/tools';
 
 const MODULE_TABS: { id: AppModuleTab; label: string }[] = [
@@ -63,7 +61,6 @@ export function TopBar() {
   const setProjectName = useProjectStore((s) => s.setProjectName);
   const newProject = useProjectStore((s) => s.newProject);
   const loadProject = useProjectStore((s) => s.loadProject);
-  const setFloorplan = useProjectStore((s) => s.setFloorplan);
 
   const pastCount = useStore(useProjectStore.temporal, (s) => s.pastStates.length);
   const futureCount = useStore(useProjectStore.temporal, (s) => s.futureStates.length);
@@ -288,32 +285,6 @@ export function TopBar() {
     }
   };
 
-  const handleImportFloorplan = () => {
-    triggerFloorplanPicker(async (file) => {
-      try {
-        notify(`Caricamento planimetria "${file.name}"...`);
-        const imported = await importFloorplanFile(file);
-        setFloorplan({
-          dataUrl: imported.dataUrl,
-          fileName: imported.fileName,
-          naturalWidth: imported.naturalWidth,
-          naturalHeight: imported.naturalHeight,
-          opacity: 0.55,
-          pixelsPerMeter: 100,
-          offsetX: 0,
-          offsetY: 0,
-          locked: false,
-        });
-        setSelection({ kind: 'floorplan', id: 'floorplan' });
-        notify(
-          `Planimetria importata (${imported.naturalWidth}×${imported.naturalHeight} px). Usa "Calibra Scala" per impostare le misure reali.`,
-        );
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Errore importazione planimetria.', 'error');
-      }
-    });
-  };
-
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-canvas-border bg-canvas-surface px-2.5 select-none">
       {/* Left: Brand + Project Name + File Actions */}
@@ -516,15 +487,11 @@ export function TopBar() {
             <Save className="h-3.5 w-3.5" />
             <span className="hidden 2xl:inline">Esporta</span>
           </button>
-          <button
-            type="button"
-            onClick={handleImportFloorplan}
-            title="Importa planimetria di sfondo (PNG, JPG, PDF)"
-            className="flex items-center gap-1 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors ml-0.5 whitespace-nowrap"
-          >
-            <ImagePlus className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Planimetria</span>
-          </button>
+          {activeTab === 'project' && viewMode !== '3d' && (
+            <div className="ml-0.5">
+              <UnderlayPopover />
+            </div>
+          )}
         </div>
 
         <div className="h-4 w-px bg-canvas-border shrink-0" />
