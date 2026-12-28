@@ -9,6 +9,7 @@ import {
   Spline,
   Armchair,
   Ruler,
+  MapPin,
   Crosshair,
 } from 'lucide-react';
 import { useUiStore } from '@/store/useUiStore';
@@ -54,6 +55,7 @@ const TOOLS: ToolItem[] = [
     group: 'mep',
   },
   { id: 'measure', label: 'Misura Righello', shortcut: 'M', icon: Ruler, group: 'util' },
+  { id: 'site_note', label: 'Nota Cantiere (Spilla)', shortcut: 'C', icon: MapPin, group: 'util' },
 ];
 
 export function LeftToolbar() {

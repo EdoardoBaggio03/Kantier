@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  CheckCircle2,
   ClipboardPaste,
   Copy,
   CopyPlus,
+  MapPin,
   Maximize2,
   Merge,
+  PanelTop,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -59,6 +62,11 @@ export function ContextMenu() {
   const triggerResetCamera3D = useUiStore((s) => s.triggerResetCamera3D);
   const setActiveTool = useUiStore((s) => s.setActiveTool);
   const triggerInspectorFocus = useUiStore((s) => s.triggerInspectorFocus);
+  const openWallElevation = useUiStore((s) => s.openWallElevation);
+  const setSelection = useUiStore((s) => s.setSelection);
+  const setShowSiteNotes = useUiStore((s) => s.setShowSiteNotes);
+  const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const notify = useUiStore((s) => s.notify);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState<{
@@ -265,6 +273,14 @@ export function ContextMenu() {
     entries.push(
       {
         type: 'item',
+        id: 'wall-elevation',
+        label: 'Sviluppo parete quotato',
+        icon: PanelTop,
+        onSelect: () => openWallElevation(activeFloorId, target.id, 'A'),
+      },
+      { type: 'separator', id: 'sep-0' },
+      {
+        type: 'item',
         id: 'cut',
         label: 'Taglia',
         shortcut: `${MOD_KEY}X`,
@@ -298,6 +314,33 @@ export function ContextMenu() {
         onSelect: () => deleteSelection(),
       },
     );
+  } else if (target?.kind === 'site_note') {
+    const note = (useProjectStore.getState().project.siteNotes ?? []).find(
+      (n) => n.id === target.id,
+    );
+    const isResolved = note?.status === 'resolved';
+    entries.push(
+      {
+        type: 'item',
+        id: 'toggle-note-status',
+        label: isResolved ? 'Riapri nota' : 'Segna come risolta',
+        icon: isResolved ? RotateCcw : CheckCircle2,
+        onSelect: () => {
+          useProjectStore.getState().toggleSiteNoteStatus(target.id);
+          notify(isResolved ? 'Nota riaperta.' : 'Nota segnata come risolta.');
+        },
+      },
+      { type: 'separator', id: 'sep-1' },
+      {
+        type: 'item',
+        id: 'delete',
+        label: 'Elimina',
+        shortcut: 'Canc',
+        icon: Trash2,
+        destructive: true,
+        onSelect: () => deleteSelection(),
+      },
+    );
   } else if (target?.kind === 'opening' || target?.kind === 'mep_route') {
     entries.push({
       type: 'item',
@@ -310,6 +353,36 @@ export function ContextMenu() {
     });
   } else {
     // Empty space context menu
+    if (contextMenu.source === '2d' && contextMenu.worldPoint2D) {
+      const pt = contextMenu.worldPoint2D;
+      entries.push(
+        {
+          type: 'item',
+          id: 'add-site-note-here',
+          label: 'Aggiungi nota cantiere qui',
+          shortcut: 'C',
+          icon: MapPin,
+          onSelect: () => {
+            const count = (useProjectStore.getState().project.siteNotes ?? []).length;
+            const id = useProjectStore.getState().addSiteNote({
+              floorId: activeFloorId,
+              x: Math.round(pt.x * 10) / 10,
+              y: Math.round(pt.y * 10) / 10,
+              title: `Nota cantiere #${count + 1}`,
+              description: '',
+              status: 'open',
+              category: 'general',
+            });
+            setShowSiteNotes(true);
+            setActiveTool('select');
+            setSelection({ kind: 'site_note', id });
+            triggerInspectorFocus();
+            notify('Nota cantiere creata.');
+          },
+        },
+        { type: 'separator', id: 'sep-0' },
+      );
+    }
     entries.push(
       {
         type: 'item',

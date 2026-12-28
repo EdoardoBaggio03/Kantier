@@ -39,6 +39,7 @@ import {
   saveProjectToFile,
 } from '@/services/fileIO';
 import { UnderlayPopover } from '@/components/layout/UnderlayPopover';
+import { SiteNotesPopover } from '@/components/layout/SiteNotesPopover';
 import type { AppModuleTab, ViewMode } from '@/types/tools';
 
 const MODULE_TABS: { id: AppModuleTab; label: string }[] = [
@@ -567,6 +568,8 @@ export function TopBar() {
             })}
           </div>
         )}
+
+        {activeTab === 'project' && <SiteNotesPopover />}
 
         {activeTab === 'project' && (
           <button

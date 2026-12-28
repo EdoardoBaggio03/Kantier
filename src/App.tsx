@@ -13,6 +13,7 @@ import { Scene3D } from '@/components/viewport3d/Scene3D';
 import { CompliancePanel } from '@/components/modules/CompliancePanel';
 import { BomPanel } from '@/components/modules/BomPanel';
 import { PriceListPanel } from '@/components/modules/PriceListPanel';
+import { WallElevationModal } from '@/components/modules/WallElevationModal';
 import {
   hasSavedV2Project,
   loadDefaultHouseProject,
@@ -49,6 +50,7 @@ const TOOL_SHORTCUTS: Record<string, EditorTool> = {
   p: 'mep_route',
   a: 'furniture',
   m: 'measure',
+  c: 'site_note',
 };
 
 export function App() {
@@ -370,6 +372,7 @@ export function App() {
       <CalibrationModal />
       <ShortcutsModal />
       <AutoMepModal />
+      <WallElevationModal />
       <UpdateBanner />
     </div>
   );

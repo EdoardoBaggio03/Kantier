@@ -43,3 +43,38 @@
     animation: none;
   }
 }
+
+/* Clean print stylesheet for Wall Elevation sheets & Openings Schedule (Tauri WebView2 + Browser) */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  body.kantier-printing-sheet * {
+    visibility: hidden !important;
+  }
+
+  body.kantier-printing-sheet .kantier-print-sheet,
+  body.kantier-printing-sheet .kantier-print-sheet * {
+    visibility: visible !important;
+  }
+
+  body.kantier-printing-sheet .kantier-print-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  body.kantier-printing-sheet .kantier-no-print {
+    display: none !important;
+  }
+}

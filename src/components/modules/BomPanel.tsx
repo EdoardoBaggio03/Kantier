@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Calculator,
+  DoorOpen,
   Download,
   FileSpreadsheet,
   Image as ImageIcon,
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
+import { OpeningsSchedulePanel } from '@/components/modules/OpeningsSchedulePanel';
 import { LAYER_META, getActiveFloor } from '@/data/defaults';
 import {
   BOM_CATEGORY_LABELS,
@@ -45,7 +47,14 @@ function formatQty(val: number, decimals = 2): string {
 export function BomPanel() {
   const project = useProjectStore((s) => s.project);
   const activeFloorId = useUiStore((s) => s.activeFloorId);
+  const bomSubTab = useUiStore((s) => s.bomSubTab);
+  const setBomSubTab = useUiStore((s) => s.setBomSubTab);
   const notify = useUiStore((s) => s.notify);
+
+  const totalOpeningsCount = useMemo(
+    () => project.floors.reduce((sum, fl) => sum + fl.openings.length, 0),
+    [project.floors],
+  );
 
   const activeFloor = getActiveFloor(project, activeFloorId);
 
@@ -112,8 +121,45 @@ export function BomPanel() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-canvas-bg">
-      {/* Top KPI & Export Header */}
-      <div className="shrink-0 border-b border-canvas-border bg-canvas-surface px-6 py-4 space-y-3">
+      {/* Sub-module switch bar: Computo Metrico | Abaco Infissi */}
+      <div className="kantier-no-print flex shrink-0 items-center gap-1 border-b border-canvas-border bg-canvas-panel px-6 py-1.5">
+        <button
+          type="button"
+          onClick={() => setBomSubTab('bom')}
+          className={`flex items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-colors ${
+            bomSubTab === 'bom'
+              ? 'bg-canvas-surface text-ink-primary shadow-sm border border-canvas-borderStrong'
+              : 'text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          <Calculator className="h-3.5 w-3.5" />
+          <span>Computo Metrico</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setBomSubTab('openings')}
+          className={`flex items-center gap-1.5 rounded-sm px-3 py-1 text-xs font-medium transition-colors ${
+            bomSubTab === 'openings'
+              ? 'bg-canvas-surface text-ink-primary shadow-sm border border-canvas-borderStrong'
+              : 'text-ink-secondary hover:text-ink-primary'
+          }`}
+        >
+          <DoorOpen className="h-3.5 w-3.5" />
+          <span>Abaco Infissi</span>
+          <span className="rounded-[2px] bg-canvas-panel border border-canvas-border px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-secondary tabular-nums">
+            {totalOpeningsCount}
+          </span>
+        </button>
+      </div>
+
+      {bomSubTab === 'openings' ? (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <OpeningsSchedulePanel />
+        </div>
+      ) : (
+        <>
+          {/* Top KPI & Export Header */}
+          <div className="shrink-0 border-b border-canvas-border bg-canvas-surface px-6 py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Calculator className="h-4 w-4 text-ink-primary" />
@@ -411,6 +457,8 @@ export function BomPanel() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

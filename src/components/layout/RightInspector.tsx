@@ -21,6 +21,7 @@ import {
   Box,
   Upload,
   RotateCcw,
+  PanelTop,
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
@@ -43,6 +44,7 @@ import {
   hasFurnitureMepPreset,
 } from '@/engine/furnitureMepPresets';
 import { FurnitureCatalogBrowser } from '@/components/ui/FurnitureCatalogBrowser';
+import { SiteNoteInspector } from '@/components/layout/SiteNoteInspector';
 import { NumericInput } from '@/components/ui/NumericInput';
 import {
   FLOOR_MATERIAL_OPTIONS,
@@ -163,6 +165,7 @@ export function RightInspector() {
   const updateDraft = useUiStore((s) => s.updateDraft);
   const showFloorplan3D = useUiStore((s) => s.showFloorplan3D);
   const setShowFloorplan3D = useUiStore((s) => s.setShowFloorplan3D);
+  const openWallElevation = useUiStore((s) => s.openWallElevation);
   const highlightWallChases = useUiStore((s) => s.highlightWallChases);
   const setHighlightWallChases = useUiStore((s) => s.setHighlightWallChases);
   const notify = useUiStore((s) => s.notify);
@@ -331,6 +334,11 @@ export function RightInspector() {
       ? activeFloor.furniture.find((f) => f.id === selection.id) ?? null
       : null;
 
+  const selectedSiteNote =
+    selection?.kind === 'site_note'
+      ? (project.siteNotes ?? []).find((n) => n.id === selection.id) ?? null
+      : null;
+
   const selectedCustomModelId = selectedFurniture?.customModelId;
   useEffect(() => {
     let cancelled = false;
@@ -406,7 +414,8 @@ export function RightInspector() {
       selectedRoom ||
       selectedMepNode ||
       selectedMepRoute ||
-      selectedFurniture,
+      selectedFurniture ||
+      selectedSiteNote,
   );
 
   const handleImportGlb = () => {
@@ -838,11 +847,20 @@ export function RightInspector() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => openWallElevation(activeFloor.id, selectedWall.id, 'A')}
+              className="flex w-full items-center justify-center gap-1.5 rounded-sm bg-ink-primary px-2.5 py-2 text-xs font-medium text-white hover:bg-layer-structure transition-colors"
+            >
+              <PanelTop className="h-3.5 w-3.5" />
+              Sviluppo parete quotato
+            </button>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
               <button
                 type="button"
                 onClick={() => exportWallElevationPng(project, activeFloor, selectedWall, 'A')}
-                className="flex items-center justify-center gap-1 rounded-sm border border-ink-primary bg-canvas-bg px-2 py-1.5 text-[11px] font-medium text-ink-primary hover:bg-ink-primary hover:text-white transition-colors"
+                className="flex items-center justify-center gap-1 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1.5 text-[11px] font-medium text-ink-primary hover:bg-canvas-panel transition-colors"
               >
                 <Download className="h-3 w-3" />
                 Prospetto F.A
@@ -858,6 +876,9 @@ export function RightInspector() {
             </div>
           </div>
         )}
+
+        {/* Selected Site Note */}
+        {selectedSiteNote && <SiteNoteInspector note={selectedSiteNote} />}
 
         {/* Selected Opening */}
         {selectedOpening && (

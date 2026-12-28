@@ -17,7 +17,8 @@ export type EditorTool =
   | 'mep_node'
   | 'mep_route'
   | 'furniture'
-  | 'measure';
+  | 'measure'
+  | 'site_note';
 
 export type ViewMode = '2d' | '3d' | 'split';
 
@@ -36,7 +37,8 @@ export type SelectionKind =
   | 'mep_node'
   | 'mep_route'
   | 'furniture'
-  | 'floorplan';
+  | 'floorplan'
+  | 'site_note';
 
 export interface SelectionTarget {
   kind: SelectionKind;

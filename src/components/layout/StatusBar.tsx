@@ -4,6 +4,8 @@ import {
   Grid,
   CornerDownRight,
   Ruler,
+  MapPin,
+  Tag,
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
@@ -107,6 +109,10 @@ export function StatusBar() {
   const updateSnap = useUiStore((s) => s.updateSnap);
   const showDynamicRulers = useUiStore((s) => s.showDynamicRulers);
   const toggleDynamicRulers = useUiStore((s) => s.toggleDynamicRulers);
+  const showSiteNotes = useUiStore((s) => s.showSiteNotes);
+  const toggleSiteNotes = useUiStore((s) => s.toggleSiteNotes);
+  const showOpeningCodes = useUiStore((s) => s.showOpeningCodes);
+  const toggleOpeningCodes = useUiStore((s) => s.toggleOpeningCodes);
   const setActiveTab = useUiStore((s) => s.setActiveTab);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const activeTool = useUiStore((s) => s.activeTool);
@@ -220,6 +226,34 @@ export function StatusBar() {
         >
           <Ruler className="h-3 w-3" />
           <span>QUOTE</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleSiteNotes}
+          title="Mostra/nascondi spille e note di cantiere in pianta 2D"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            showSiteNotes
+              ? 'border-canvas-borderStrong bg-canvas-surface text-ink-primary'
+              : 'border-canvas-border bg-transparent text-ink-muted'
+          }`}
+        >
+          <MapPin className="h-3 w-3" />
+          <span>NOTE</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleOpeningCodes}
+          title="Mostra/nascondi codici abaco infissi (F1, P2, PF1) accanto alle aperture in 2D"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            showOpeningCodes
+              ? 'border-canvas-borderStrong bg-canvas-surface text-ink-primary'
+              : 'border-canvas-border bg-transparent text-ink-muted'
+          }`}
+        >
+          <Tag className="h-3 w-3" />
+          <span>INFISSI</span>
         </button>
 
         <span className="text-canvas-borderStrong mx-1 hidden lg:inline">|</span>

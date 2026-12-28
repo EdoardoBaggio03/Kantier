@@ -34,7 +34,7 @@ const SHORTCUT_GROUPS: { title: string; rows: [string, string][] }[] = [
       ['R (senza arredo selezionato)', 'Disegna Stanza (poligono)'],
       ['A', 'Posiziona Arredo (R / Shift+R ruota il ghost prima del click)'],
       ['N / P', 'Posiziona Nodo Impianto / Traccia Tubo 3D'],
-      ['K / M', 'Calibra sottofondo a 2 punti / Misura libera (Shift = 0°/45°/90°)'],
+      ['K / M / C', 'Calibra sottofondo / Misura libera (Shift = 45°) / Spilla nota cantiere'],
     ],
   },
   {

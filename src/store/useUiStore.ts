@@ -70,7 +70,11 @@ export interface UiStore {
   resetViewCounter: number;
   showGhostFloor2D: boolean;
   showDynamicRulers: boolean;
+  showSiteNotes: boolean;
+  showOpeningCodes: boolean;
   focusTargetRequest: { floorId?: string; target: SelectionTarget; seq: number } | null;
+  wallElevationTarget: { floorId: string; wallId: string; side?: 'A' | 'B' } | null;
+  bomSubTab: 'bom' | 'openings';
 
   // Placement rotation, clipboard, context menu & inspector focus
   placementRotation: number;
@@ -142,7 +146,14 @@ export interface UiStore {
   setShowGhostFloor2D: (show: boolean) => void;
   setShowDynamicRulers: (show: boolean) => void;
   toggleDynamicRulers: () => void;
+  setShowSiteNotes: (show: boolean) => void;
+  toggleSiteNotes: () => void;
+  setShowOpeningCodes: (show: boolean) => void;
+  toggleOpeningCodes: () => void;
   requestFocusTarget: (target: SelectionTarget, floorId?: string) => void;
+  openWallElevation: (floorId: string, wallId: string, side?: 'A' | 'B') => void;
+  closeWallElevation: () => void;
+  setBomSubTab: (tab: 'bom' | 'openings') => void;
 
   setPlacementRotation: (deg: number) => void;
   rotatePlacement: (deltaDeg: number) => void;
@@ -193,21 +204,24 @@ let notifyTimer: number | null = null;
 
 const RENDER_QUALITY_STORAGE_KEY = 'kantier.renderQuality3d';
 const DYNAMIC_RULERS_STORAGE_KEY = 'kantier.showDynamicRulers';
+const SITE_NOTES_STORAGE_KEY = 'kantier.showSiteNotes';
+const OPENING_CODES_STORAGE_KEY = 'kantier.showOpeningCodes';
 
-function readSavedDynamicRulers(): boolean {
-  if (typeof window === 'undefined') return true;
+function readSavedBool(key: string, defaultVal: boolean): boolean {
+  if (typeof window === 'undefined') return defaultVal;
   try {
-    const raw = window.localStorage.getItem(DYNAMIC_RULERS_STORAGE_KEY);
-    return raw === 'false' ? false : true;
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return defaultVal;
+    return raw === 'true';
   } catch {
-    return true;
+    return defaultVal;
   }
 }
 
-function persistDynamicRulers(show: boolean): void {
+function persistBool(key: string, val: boolean): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(DYNAMIC_RULERS_STORAGE_KEY, show ? 'true' : 'false');
+    window.localStorage.setItem(key, val ? 'true' : 'false');
   } catch {
     // Ignore storage quota or private-mode errors
   }
@@ -283,8 +297,12 @@ export const useUiStore = create<UiStore>((set) => ({
   zoomPercent: 100,
   resetViewCounter: 0,
   showGhostFloor2D: false,
-  showDynamicRulers: readSavedDynamicRulers(),
+  showDynamicRulers: readSavedBool(DYNAMIC_RULERS_STORAGE_KEY, true),
+  showSiteNotes: readSavedBool(SITE_NOTES_STORAGE_KEY, true),
+  showOpeningCodes: readSavedBool(OPENING_CODES_STORAGE_KEY, false),
   focusTargetRequest: null,
+  wallElevationTarget: null,
+  bomSubTab: 'bom',
 
   placementRotation: 0,
   isDraggingFurniture2D: false,
@@ -390,14 +408,34 @@ export const useUiStore = create<UiStore>((set) => ({
   triggerResetView: () => set((state) => ({ resetViewCounter: state.resetViewCounter + 1 })),
   setShowGhostFloor2D: (showGhostFloor2D) => set({ showGhostFloor2D }),
   setShowDynamicRulers: (showDynamicRulers) => {
-    persistDynamicRulers(showDynamicRulers);
+    persistBool(DYNAMIC_RULERS_STORAGE_KEY, showDynamicRulers);
     set({ showDynamicRulers });
   },
   toggleDynamicRulers: () =>
     set((state) => {
       const next = !state.showDynamicRulers;
-      persistDynamicRulers(next);
+      persistBool(DYNAMIC_RULERS_STORAGE_KEY, next);
       return { showDynamicRulers: next };
+    }),
+  setShowSiteNotes: (showSiteNotes) => {
+    persistBool(SITE_NOTES_STORAGE_KEY, showSiteNotes);
+    set({ showSiteNotes });
+  },
+  toggleSiteNotes: () =>
+    set((state) => {
+      const next = !state.showSiteNotes;
+      persistBool(SITE_NOTES_STORAGE_KEY, next);
+      return { showSiteNotes: next };
+    }),
+  setShowOpeningCodes: (showOpeningCodes) => {
+    persistBool(OPENING_CODES_STORAGE_KEY, showOpeningCodes);
+    set({ showOpeningCodes });
+  },
+  toggleOpeningCodes: () =>
+    set((state) => {
+      const next = !state.showOpeningCodes;
+      persistBool(OPENING_CODES_STORAGE_KEY, next);
+      return { showOpeningCodes: next };
     }),
   requestFocusTarget: (target, floorId) =>
     set((state) => ({
@@ -407,6 +445,10 @@ export const useUiStore = create<UiStore>((set) => ({
         seq: (state.focusTargetRequest?.seq ?? 0) + 1,
       },
     })),
+  openWallElevation: (floorId, wallId, side) =>
+    set({ wallElevationTarget: { floorId, wallId, side }, contextMenu: null }),
+  closeWallElevation: () => set({ wallElevationTarget: null }),
+  setBomSubTab: (bomSubTab) => set({ bomSubTab }),
 
   setPlacementRotation: (deg) =>
     set({ placementRotation: ((Math.round(deg) % 360) + 360) % 360 }),

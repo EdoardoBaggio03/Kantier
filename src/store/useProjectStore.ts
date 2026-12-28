@@ -13,6 +13,7 @@ import type {
   Point2D,
   PriceListItem,
   Room,
+  SiteNote,
   UnitMode,
   Wall,
 } from '@/types/project';
@@ -172,6 +173,15 @@ export interface ProjectStore {
   addPriceListItem: (item: Omit<PriceListItem, 'id'>) => string;
   deletePriceListItem: (id: string) => void;
   resetPriceList: () => void;
+
+  // Site notes / inspection pins (atomic single-undo actions; photos stored locally in IndexedDB)
+  addSiteNote: (note: Omit<SiteNote, 'id' | 'createdAt' | 'updatedAt'>) => string;
+  updateSiteNote: (
+    id: string,
+    patch: Partial<Omit<SiteNote, 'id' | 'createdAt'>>,
+  ) => void;
+  deleteSiteNote: (id: string) => void;
+  toggleSiteNoteStatus: (id: string) => void;
 }
 
 export const useProjectStore = create<ProjectStore>()(
@@ -734,6 +744,72 @@ export const useProjectStore = create<ProjectStore>()(
             priceList: createDefaultPriceList(),
           }),
         })),
+
+      addSiteNote: (note) => {
+        const id = createId('snote');
+        const now = new Date().toISOString();
+        const created: SiteNote = {
+          ...note,
+          id,
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            siteNotes: [...(state.project.siteNotes ?? []), created],
+          }),
+        }));
+        return id;
+      },
+
+      updateSiteNote: (id, patch) =>
+        set((state) => {
+          const existing = state.project.siteNotes ?? [];
+          if (!existing.some((n) => n.id === id)) return state;
+          const now = new Date().toISOString();
+          return {
+            project: touch({
+              ...state.project,
+              siteNotes: existing.map((n) =>
+                n.id === id ? { ...n, ...patch, updatedAt: now } : n,
+              ),
+            }),
+          };
+        }),
+
+      deleteSiteNote: (id) =>
+        set((state) => {
+          const existing = state.project.siteNotes ?? [];
+          if (!existing.some((n) => n.id === id)) return state;
+          return {
+            project: touch({
+              ...state.project,
+              siteNotes: existing.filter((n) => n.id !== id),
+            }),
+          };
+        }),
+
+      toggleSiteNoteStatus: (id) =>
+        set((state) => {
+          const existing = state.project.siteNotes ?? [];
+          if (!existing.some((n) => n.id === id)) return state;
+          const now = new Date().toISOString();
+          return {
+            project: touch({
+              ...state.project,
+              siteNotes: existing.map((n) =>
+                n.id === id
+                  ? {
+                      ...n,
+                      status: n.status === 'open' ? 'resolved' : 'open',
+                      updatedAt: now,
+                    }
+                  : n,
+              ),
+            }),
+          };
+        }),
     }),
     {
       limit: 100,

@@ -30,6 +30,7 @@ import {
   computeDynamicRulers,
   type DynamicRulerSegment,
 } from '@/engine/dynamicRulers';
+import { getOpeningCodeMap } from '@/engine/openingsSchedule';
 import {
   computeMagneticSnap,
   computePolygonAreaSqm,
@@ -729,6 +730,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   wall,
   selected,
   scale,
+  codeBadge,
   draggable = true,
   onSelect,
   onDragOffset,
@@ -738,6 +740,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   wall: Wall;
   selected: boolean;
   scale: number;
+  codeBadge?: string;
   draggable?: boolean;
   onSelect: () => void;
   onDragOffset: (nextOffset: number) => void;
@@ -883,6 +886,38 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
           )}
         </>
       )}
+
+      {/* Optional Openings Schedule Code Badge (F1, P2, PF1, PB1) kept upright */}
+      {codeBadge && (
+        <Group
+          x={0}
+          y={-(halfT + 14 / scale)}
+          rotation={-angleDeg}
+          listening={false}
+        >
+          <Rect
+            x={-(codeBadge.length * 4 + 6) / scale}
+            y={-8.5 / scale}
+            width={(codeBadge.length * 8 + 12) / scale}
+            height={17 / scale}
+            cornerRadius={3 / scale}
+            fill={selected ? '#0284C7' : '#1E1F1D'}
+            stroke="#FFFFFF"
+            strokeWidth={1 / scale}
+          />
+          <Text
+            x={-(codeBadge.length * 4 + 6) / scale}
+            y={-5 / scale}
+            width={(codeBadge.length * 8 + 12) / scale}
+            align="center"
+            text={codeBadge}
+            fontSize={10 / scale}
+            fontFamily="JetBrains Mono, Consolas, monospace"
+            fontStyle="bold"
+            fill="#FFFFFF"
+          />
+        </Group>
+      )}
     </Group>
   );
 });
@@ -894,6 +929,7 @@ export function Canvas2D() {
   const pendingCursorRef = useRef<{ pt: Point2D; snap: SnapKind } | null>(null);
 
   const floors = useProjectStore((s) => s.project.floors);
+  const siteNotes = useProjectStore((s) => s.project.siteNotes);
   const layers = useProjectStore((s) => s.project.layers);
   const unit = useProjectStore((s) => s.project.meta.unit);
   const addWall = useProjectStore((s) => s.addWall);
@@ -907,6 +943,8 @@ export function Canvas2D() {
   const addMepRoute = useProjectStore((s) => s.addMepRoute);
   const addFurniture = useProjectStore((s) => s.addFurniture);
   const updateFurniture = useProjectStore((s) => s.updateFurniture);
+  const addSiteNote = useProjectStore((s) => s.addSiteNote);
+  const updateSiteNote = useProjectStore((s) => s.updateSiteNote);
   const setFloorplan = useProjectStore((s) => s.setFloorplan);
   const updateFloorUnderlay = useProjectStore((s) => s.updateFloorUnderlay);
   const toggleLayerVisibility = useProjectStore((s) => s.toggleLayerVisibility);
@@ -916,6 +954,8 @@ export function Canvas2D() {
   const activeFloorId = useUiStore((s) => s.activeFloorId);
   const showGhostFloor2D = useUiStore((s) => s.showGhostFloor2D);
   const setShowGhostFloor2D = useUiStore((s) => s.setShowGhostFloor2D);
+  const showSiteNotes = useUiStore((s) => s.showSiteNotes);
+  const showOpeningCodes = useUiStore((s) => s.showOpeningCodes);
   const focusTargetRequest = useUiStore((s) => s.focusTargetRequest);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const highlightWallChases = useUiStore((s) => s.highlightWallChases);
@@ -926,6 +966,14 @@ export function Canvas2D() {
     () => floors.find((f) => f.id === activeFloorId) ?? floors[0]!,
     [floors, activeFloorId],
   );
+  const activeFloorSiteNotes = useMemo(
+    () => (siteNotes ?? []).filter((n) => n.floorId === activeFloor.id),
+    [siteNotes, activeFloor.id],
+  );
+  const openingCodeMap = useMemo(() => {
+    if (!showOpeningCodes) return null;
+    return getOpeningCodeMap(useProjectStore.getState().project);
+  }, [showOpeningCodes, floors]);
   const ghostFloors = useMemo(
     () => floors.filter((f) => f.id !== activeFloor.id),
     [floors, activeFloor.id],
@@ -1157,6 +1205,9 @@ export function Canvas2D() {
     } else if (target.kind === 'furniture') {
       const f = activeFloor.furniture.find((x) => x.id === target.id);
       if (f) center = { x: f.position.x, y: f.position.y };
+    } else if (target.kind === 'site_note') {
+      const sn = (siteNotes ?? []).find((x) => x.id === target.id);
+      if (sn) center = { x: sn.x, y: sn.y };
     }
 
     if (center) {
@@ -1169,7 +1220,7 @@ export function Canvas2D() {
         };
       });
     }
-  }, [focusTargetRequest, activeFloor, size.width, size.height]);
+  }, [focusTargetRequest, activeFloor, siteNotes, size.width, size.height]);
 
   // Responsive container ResizeObserver
   useEffect(() => {
@@ -1910,6 +1961,24 @@ export function Canvas2D() {
       } else {
         setMeasureSegment({ start: measureSegment.start, end: mSnapped.point });
       }
+      return;
+    }
+
+    if (activeTool === 'site_note') {
+      const count = (useProjectStore.getState().project.siteNotes ?? []).length;
+      const id = addSiteNote({
+        floorId: activeFloor.id,
+        x: Math.round(rawWorld.x * 10) / 10,
+        y: Math.round(rawWorld.y * 10) / 10,
+        title: `Nota cantiere #${count + 1}`,
+        description: '',
+        status: 'open',
+        category: 'general',
+      });
+      useUiStore.getState().setShowSiteNotes(true);
+      setSelection({ kind: 'site_note', id });
+      setActiveTool('select');
+      notify('Spilla nota di cantiere posizionata.');
     }
   };
 
@@ -2319,6 +2388,13 @@ export function Canvas2D() {
             : measureSegment.end === null
               ? 'Misura libera: clicca il punto B · Shift blocca a 0°/45°/90° · Esc annulla'
               : 'Misura fissata: clicca per una nuova misura · Esc cancella'}
+        </div>
+      )}
+
+      {/* Site Note placement helper pill */}
+      {activeTool === 'site_note' && (
+        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-sm border border-orange-300 bg-orange-50/95 px-2.5 py-1.5 font-mono text-[11px] text-orange-800 shadow-sm">
+          Nota cantiere: clicca in pianta per piazzare una spilla · Esc annulla
         </div>
       )}
 
@@ -2800,6 +2876,7 @@ export function Canvas2D() {
                 wall={hostWall}
                 selected={selection?.kind === 'opening' && selection.id === opening.id}
                 scale={camera.scale}
+                codeBadge={openingCodeMap?.get(opening.id)}
                 draggable={activeTool === 'select' && !spacePressed}
                 onSelect={() => {
                   if (activeTool === 'select' && !spacePressed) {
@@ -3404,6 +3481,106 @@ export function Canvas2D() {
               }}
               onInvalidEdit={(reason) => notify(reason, 'error')}
             />
+          </Layer>
+        )}
+
+        {/* Layer 4.95: Interactive Site Note Pins (zoom-independent, draggable in Select mode) */}
+        {showSiteNotes && activeFloorSiteNotes.length > 0 && (
+          <Layer>
+            {activeFloorSiteNotes.map((note, idx) => {
+              const isSelected = selection?.kind === 'site_note' && selection.id === note.id;
+              const isResolved = note.status === 'resolved';
+              const inv = 1 / camera.scale;
+              const pinR = 11 * inv;
+              const pinY = -16 * inv;
+              const fillColor = isResolved ? '#16A34A' : '#EA580C';
+              const hasPhotos = (note.photos?.length ?? 0) > 0;
+
+              return (
+                <Group
+                  key={note.id}
+                  x={note.x}
+                  y={note.y}
+                  opacity={isResolved && !isSelected ? 0.8 : 1}
+                  draggable={activeTool === 'select' && !spacePressed}
+                  onClick={(e) => {
+                    if (activeTool !== 'select' || spacePressed) return;
+                    e.cancelBubble = true;
+                    setSelection({ kind: 'site_note', id: note.id });
+                  }}
+                  onContextMenu={(e) => {
+                    e.cancelBubble = true;
+                    openCanvasContextMenu(e, { kind: 'site_note', id: note.id });
+                  }}
+                  onDragEnd={(e) => {
+                    updateSiteNote(note.id, {
+                      x: Math.round(e.target.x() * 10) / 10,
+                      y: Math.round(e.target.y() * 10) / 10,
+                    });
+                  }}
+                >
+                  {/* Selection halo */}
+                  {isSelected && (
+                    <Circle
+                      x={0}
+                      y={pinY}
+                      radius={pinR + 4.5 * inv}
+                      fill="rgba(2, 132, 199, 0.18)"
+                      stroke="#0284C7"
+                      strokeWidth={1.6 * inv}
+                    />
+                  )}
+                  {/* Pin pointer tail anchored precisely at (x, y) */}
+                  <Line
+                    points={[-5.5 * inv, pinY + 7 * inv, 0, 0, 5.5 * inv, pinY + 7 * inv]}
+                    closed
+                    fill={fillColor}
+                    stroke="#FFFFFF"
+                    strokeWidth={1.5 * inv}
+                    shadowColor="rgba(0,0,0,0.28)"
+                    shadowBlur={4 * inv}
+                    shadowOffsetY={1.5 * inv}
+                  />
+                  {/* Main pin head */}
+                  <Circle
+                    x={0}
+                    y={pinY}
+                    radius={pinR}
+                    fill={fillColor}
+                    stroke="#FFFFFF"
+                    strokeWidth={2 * inv}
+                    shadowColor="rgba(0,0,0,0.25)"
+                    shadowBlur={5 * inv}
+                    shadowOffsetY={1.5 * inv}
+                  />
+                  {/* Pin index or resolved checkmark */}
+                  <Text
+                    x={-pinR}
+                    y={pinY - 5 * inv}
+                    width={pinR * 2}
+                    align="center"
+                    text={isResolved ? '✓' : String(idx + 1)}
+                    fontSize={10 * inv}
+                    fontFamily="JetBrains Mono, Consolas, monospace"
+                    fontStyle="bold"
+                    fill="#FFFFFF"
+                    listening={false}
+                  />
+                  {/* Tiny photo attachment dot badge */}
+                  {hasPhotos && (
+                    <Circle
+                      x={pinR * 0.72}
+                      y={pinY - pinR * 0.72}
+                      radius={3.8 * inv}
+                      fill="#1E1F1D"
+                      stroke="#FFFFFF"
+                      strokeWidth={1.2 * inv}
+                      listening={false}
+                    />
+                  )}
+                </Group>
+              );
+            })}
           </Layer>
         )}
 

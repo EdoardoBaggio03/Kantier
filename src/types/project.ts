@@ -335,11 +335,38 @@ export interface FloorLevel {
   furniture: FurnitureItem[];
 }
 
+export interface SiteNotePhotoRef {
+  id: string;
+  name: string;
+}
+
+export type SiteNoteCategory = 'general' | 'mep' | 'structure' | 'finish' | 'client';
+
+export type SiteNoteStatus = 'open' | 'resolved';
+
+export interface SiteNote {
+  id: string;
+  floorId: string;
+  /** World X coordinate in cm */
+  x: number;
+  /** World Y coordinate in cm */
+  y: number;
+  title: string;
+  description: string;
+  status: SiteNoteStatus;
+  category: SiteNoteCategory;
+  photos?: SiteNotePhotoRef[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface KantierProject {
   meta: ProjectMeta;
   layers: LayerMap;
   floors: FloorLevel[];
   priceList: PriceListItem[];
+  /** Optional site inspection pins/notes (photos stored only locally in IndexedDB) */
+  siteNotes?: SiteNote[];
 }
 
 /** Legacy v1 single-floor shape retained solely for automatic load migration */

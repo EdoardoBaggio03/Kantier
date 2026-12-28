@@ -166,6 +166,9 @@ export function deleteSelection(): boolean {
     case 'furniture':
       ps.deleteFurniture(sel.id, floorId);
       break;
+    case 'site_note':
+      ps.deleteSiteNote(sel.id);
+      break;
     default:
       return false;
   }
@@ -472,6 +475,15 @@ export function nudgeSelection(dxCm: number, dyCm: number): boolean {
         },
         floor.id,
       );
+      applied = true;
+    }
+  } else if (sel.kind === 'site_note') {
+    const note = (ps.project.siteNotes ?? []).find((n) => n.id === sel.id);
+    if (note) {
+      ps.updateSiteNote(note.id, {
+        x: round1(note.x + dxCm),
+        y: round1(note.y + dyCm),
+      });
       applied = true;
     }
   } else if (sel.kind === 'room') {
