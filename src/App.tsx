@@ -254,6 +254,17 @@ export function App() {
         }
 
         if (
+          (ui.activeTool === 'door' || ui.activeTool === 'window') &&
+          ui.draft.openingType !== 'window' &&
+          !e.shiftKey &&
+          !e.altKey
+        ) {
+          e.preventDefault();
+          ui.cycleOpeningSwingDirection();
+          return;
+        }
+
+        if (
           ui.selection?.kind === 'furniture' &&
           (ui.activeTool === 'select' || ui.viewMode === '3d')
         ) {

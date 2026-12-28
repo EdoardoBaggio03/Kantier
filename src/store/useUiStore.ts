@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import type { FurnitureItem, MepNode, PhaseViewMode, Point2D, Wall } from '@/types/project';
+import type {
+  FurnitureItem,
+  MepNode,
+  PhaseViewMode,
+  Point2D,
+  SwingDirection,
+  Wall,
+} from '@/types/project';
 import {
   DEFAULT_AUTO_TRACE_PARAMS,
   type AutoTraceParams,
@@ -11,6 +18,7 @@ import type {
   AppModuleTab,
   DraftToolSettings,
   EditorTool,
+  OpeningPlacementMode,
   RenderQuality3D,
   RenderStyle3D,
   RoofMode3D,
@@ -83,6 +91,8 @@ export interface UiStore {
   snap: SnapSettings;
   draft: DraftToolSettings;
   wallDrawAlignment: WallDrawAlignment;
+  openingPlacementMode: OpeningPlacementMode;
+  openingSwingDirection: SwingDirection;
 
   // Live 2D viewport feedback
   cursorWorldCm: Point2D | null;
@@ -185,6 +195,10 @@ export interface UiStore {
   updateDraft: (patch: Partial<DraftToolSettings>) => void;
   setWallDrawAlignment: (alignment: WallDrawAlignment) => void;
   cycleWallDrawAlignment: () => void;
+  setOpeningPlacementMode: (mode: OpeningPlacementMode) => void;
+  toggleOpeningPlacementMode: () => void;
+  setOpeningSwingDirection: (swing: SwingDirection) => void;
+  cycleOpeningSwingDirection: () => void;
 
   setCursorFeedback: (point: Point2D | null, snapKind: SnapKind) => void;
   setCursorInCanvas2D: (inside: boolean) => void;
@@ -271,6 +285,33 @@ const AUTO_DIMENSIONS_STORAGE_KEY = 'kantier.showAutoDimensions';
 const SITE_NOTES_STORAGE_KEY = 'kantier.showSiteNotes';
 const OPENING_CODES_STORAGE_KEY = 'kantier.showOpeningCodes';
 const WALL_DRAW_ALIGNMENT_STORAGE_KEY = 'kantier.wallDrawAlignment';
+const OPENING_PLACEMENT_MODE_STORAGE_KEY = 'kantier.openingPlacementMode';
+
+const OPENING_SWING_CYCLE: readonly SwingDirection[] = [
+  'left_in',
+  'right_in',
+  'right_out',
+  'left_out',
+];
+
+function readSavedOpeningPlacementMode(): OpeningPlacementMode {
+  if (typeof window === 'undefined') return 'two-point';
+  try {
+    const raw = window.localStorage.getItem(OPENING_PLACEMENT_MODE_STORAGE_KEY);
+    return raw === 'fixed' ? 'fixed' : 'two-point';
+  } catch {
+    return 'two-point';
+  }
+}
+
+function persistOpeningPlacementMode(mode: OpeningPlacementMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(OPENING_PLACEMENT_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 function readSavedWallDrawAlignment(): WallDrawAlignment {
   if (typeof window === 'undefined') return 'center';
@@ -377,6 +418,8 @@ export const useUiStore = create<UiStore>((set) => ({
   },
 
   wallDrawAlignment: readSavedWallDrawAlignment(),
+  openingPlacementMode: readSavedOpeningPlacementMode(),
+  openingSwingDirection: 'left_in',
 
   cursorWorldCm: null,
   cursorInCanvas2D: false,
@@ -517,6 +560,28 @@ export const useUiStore = create<UiStore>((set) => ({
             : 'left';
       persistWallDrawAlignment(next);
       return { wallDrawAlignment: next };
+    }),
+
+  setOpeningPlacementMode: (openingPlacementMode) => {
+    persistOpeningPlacementMode(openingPlacementMode);
+    set({ openingPlacementMode });
+  },
+
+  toggleOpeningPlacementMode: () =>
+    set((state) => {
+      const next: OpeningPlacementMode =
+        state.openingPlacementMode === 'two-point' ? 'fixed' : 'two-point';
+      persistOpeningPlacementMode(next);
+      return { openingPlacementMode: next };
+    }),
+
+  setOpeningSwingDirection: (openingSwingDirection) => set({ openingSwingDirection }),
+
+  cycleOpeningSwingDirection: () =>
+    set((state) => {
+      const idx = OPENING_SWING_CYCLE.indexOf(state.openingSwingDirection);
+      const next = OPENING_SWING_CYCLE[(idx + 1) % OPENING_SWING_CYCLE.length] ?? 'left_in';
+      return { openingSwingDirection: next };
     }),
 
   setCursorFeedback: (cursorWorldCm, activeSnapKind) =>

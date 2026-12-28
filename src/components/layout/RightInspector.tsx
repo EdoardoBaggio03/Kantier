@@ -170,6 +170,7 @@ export function RightInspector() {
   const activeFloor = getActiveFloor(project, activeFloorId);
   const draft = useUiStore((s) => s.draft);
   const updateDraft = useUiStore((s) => s.updateDraft);
+  const openingPlacementMode = useUiStore((s) => s.openingPlacementMode);
   const showFloorplan3D = useUiStore((s) => s.showFloorplan3D);
   const setShowFloorplan3D = useUiStore((s) => s.setShowFloorplan3D);
   const openWallElevation = useUiStore((s) => s.openWallElevation);
@@ -2049,7 +2050,9 @@ export function RightInspector() {
                   />
                 </div>
                 <p className="text-[11px] leading-relaxed text-ink-muted">
-                  Avvicinati a un muro esistente e clicca per inserire l'apertura centrata sul cursore.
+                  {openingPlacementMode === 'two-point'
+                    ? 'Clicca il 1° stipite sul muro e poi il 2° stipite per impostare la larghezza esatta (R verso porta · Alt no snap · Esc annulla).'
+                    : "Avvicinati a un muro esistente e clicca per inserire l'apertura centrata sul cursore."}
                 </p>
               </div>
             )}

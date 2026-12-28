@@ -56,6 +56,8 @@ export interface SnapSettings {
 
 export type WallDrawAlignment = 'left' | 'center' | 'right';
 
+export type OpeningPlacementMode = 'two-point' | 'fixed';
+
 export type SnapKind =
   | 'corner'
   | 'endpoint'

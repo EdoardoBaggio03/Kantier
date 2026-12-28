@@ -61,6 +61,15 @@ import {
   wallLength,
   wallMidpoint,
 } from '@/engine/geometry';
+import {
+  MIN_OPENING_WIDTH_CM,
+  computeTwoPointOpeningSpan,
+  pointAlongWall,
+  projectOpeningStartPoint,
+  type OpeningPointProjection,
+  type OpeningSnapKind,
+  type OpeningTwoPointSpan,
+} from '@/engine/openingPlacement';
 import { computeRoomLabelPoint } from '@/engine/roomGeometry';
 import {
   LAYER_META,
@@ -90,7 +99,12 @@ import type {
   Point3D,
   Wall,
 } from '@/types/project';
-import type { SelectionTarget, SnapKind, WallDrawAlignment } from '@/types/tools';
+import type {
+  OpeningPlacementMode,
+  SelectionTarget,
+  SnapKind,
+  WallDrawAlignment,
+} from '@/types/tools';
 
 interface CameraState {
   x: number;
@@ -748,6 +762,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   scale,
   codeBadge,
   comparativePhase = null,
+  previewState,
   draggable = true,
   onSelect,
   onDragOffset,
@@ -759,6 +774,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   scale: number;
   codeBadge?: string;
   comparativePhase?: ConstructionPhase | null;
+  previewState?: 'valid' | 'invalid';
   draggable?: boolean;
   onSelect: () => void;
   onDragOffset: (nextOffset: number) => void;
@@ -796,35 +812,59 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
 
   const isDemolish = comparativePhase === 'demolish';
   const isNew = comparativePhase === 'new';
-  const breakFill = isDemolish ? '#FEF08A' : isNew ? '#FECACA' : '#F4F3EF';
-  const breakStroke = selected
-    ? '#0284C7'
-    : isDemolish
-      ? '#A16207'
-      : isNew
-        ? '#B91C1C'
-        : '#373A36';
-  const jambStroke = selected
-    ? '#0284C7'
-    : isDemolish
-      ? '#A16207'
-      : isNew
-        ? '#DC2626'
-        : '#1E1F1D';
-  const arcStroke = selected
-    ? '#0284C7'
-    : isDemolish
-      ? '#CA8A04'
-      : isNew
-        ? '#EF4444'
-        : '#7E8078';
+  const isInvalidPreview = previewState === 'invalid';
+  const isValidPreview = previewState === 'valid';
+  const breakFill = isInvalidPreview
+    ? '#FEE2E2'
+    : isValidPreview
+      ? '#FFF7ED'
+      : isDemolish
+        ? '#FEF08A'
+        : isNew
+          ? '#FECACA'
+          : '#F4F3EF';
+  const breakStroke = isInvalidPreview
+    ? '#DC2626'
+    : isValidPreview
+      ? '#EA580C'
+      : selected
+        ? '#0284C7'
+        : isDemolish
+          ? '#A16207'
+          : isNew
+            ? '#B91C1C'
+            : '#373A36';
+  const jambStroke = isInvalidPreview
+    ? '#B91C1C'
+    : isValidPreview
+      ? '#EA580C'
+      : selected
+        ? '#0284C7'
+        : isDemolish
+          ? '#A16207'
+          : isNew
+            ? '#DC2626'
+            : '#1E1F1D';
+  const arcStroke = isInvalidPreview
+    ? '#EF4444'
+    : isValidPreview
+      ? '#EA580C'
+      : selected
+        ? '#0284C7'
+        : isDemolish
+          ? '#CA8A04'
+          : isNew
+            ? '#EF4444'
+            : '#7E8078';
 
   return (
     <Group
       x={cx}
       y={cy}
       rotation={angleDeg}
-      draggable={draggable}
+      opacity={previewState ? 0.92 : 1}
+      listening={!previewState}
+      draggable={draggable && !previewState}
       dragBoundFunc={(pos) => pos}
       onClick={(e) => {
         e.cancelBubble = true;
@@ -888,12 +928,32 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
         <>
           <Line
             points={[-halfW, -2.5, halfW, -2.5]}
-            stroke={isDemolish ? '#CA8A04' : isNew ? '#DC2626' : '#0284C7'}
+            stroke={
+              isInvalidPreview
+                ? '#DC2626'
+                : isValidPreview
+                  ? '#EA580C'
+                  : isDemolish
+                    ? '#CA8A04'
+                    : isNew
+                      ? '#DC2626'
+                      : '#0284C7'
+            }
             strokeWidth={strokeW * 1.2}
           />
           <Line
             points={[-halfW, 2.5, halfW, 2.5]}
-            stroke={isDemolish ? '#CA8A04' : isNew ? '#DC2626' : '#0284C7'}
+            stroke={
+              isInvalidPreview
+                ? '#DC2626'
+                : isValidPreview
+                  ? '#EA580C'
+                  : isDemolish
+                    ? '#CA8A04'
+                    : isNew
+                      ? '#DC2626'
+                      : '#0284C7'
+            }
             strokeWidth={strokeW * 1.2}
           />
         </>
@@ -1071,6 +1131,9 @@ export function Canvas2D() {
   const wallDrawAlignment = useUiStore((s) => s.wallDrawAlignment);
   const setWallDrawAlignment = useUiStore((s) => s.setWallDrawAlignment);
   const cycleWallDrawAlignment = useUiStore((s) => s.cycleWallDrawAlignment);
+  const openingPlacementMode = useUiStore((s) => s.openingPlacementMode);
+  const setOpeningPlacementMode = useUiStore((s) => s.setOpeningPlacementMode);
+  const openingSwingDirection = useUiStore((s) => s.openingSwingDirection);
   const triggerInvalidate3D = useUiStore((s) => s.triggerInvalidate3D);
   const setCursorFeedback = useUiStore((s) => s.setCursorFeedback);
   const setCursorInCanvas2D = useUiStore((s) => s.setCursorInCanvas2D);
@@ -1156,6 +1219,14 @@ export function Canvas2D() {
     wall: Wall;
     offsetFromStart: number;
   } | null>(null);
+  const [openingAnchor, setOpeningAnchor] = useState<{
+    wallId: string;
+    offset1: number;
+  } | null>(null);
+  const [openingHoverStart, setOpeningHoverStart] =
+    useState<OpeningPointProjection | null>(null);
+  const [openingSpanPreview, setOpeningSpanPreview] =
+    useState<OpeningTwoPointSpan | null>(null);
   const [roomEditPreview, setRoomEditPreview] = useState<RoomEditPreviewState | null>(null);
 
   useEffect(() => {
@@ -1460,11 +1531,22 @@ export function Canvas2D() {
     setCalibrateStart(null);
     setMeasureSegment(null);
     setOpeningPreview(null);
+    setOpeningAnchor(null);
+    setOpeningHoverStart(null);
+    setOpeningSpanPreview(null);
     setRouteStartNodeId(null);
     setHoveredMepNodeId(null);
     setRoutePolylinePts([]);
     setMepNodePreview(null);
   }, [activeTool, draft.mepRouteMode, resetWallChain]);
+
+  // Clear pending opening placement when switching floor, phase view, or placement mode (preserved across Space+drag pan)
+  useEffect(() => {
+    setOpeningPreview(null);
+    setOpeningAnchor(null);
+    setOpeningHoverStart(null);
+    setOpeningSpanPreview(null);
+  }, [activeFloor.id, openingPlacementMode, phaseView]);
 
   // Keyboard handling for Space pan, drag R-rotation, Escape cancel, Enter confirm, and direct wall length entry
   useEffect(() => {
@@ -1531,7 +1613,17 @@ export function Canvas2D() {
           resetWallChain();
           return;
         }
+        // If placing a 2-point opening after Click 1, Esc cancels only the 1st point and stays in tool
+        if ((activeTool === 'door' || activeTool === 'window') && openingAnchor !== null) {
+          setOpeningAnchor(null);
+          setOpeningSpanPreview(null);
+          return;
+        }
         resetWallChain();
+        setOpeningAnchor(null);
+        setOpeningHoverStart(null);
+        setOpeningSpanPreview(null);
+        setOpeningPreview(null);
         setRoomPoints([]);
         setCalibrateStart(null);
         setMeasureSegment(null);
@@ -1650,6 +1742,7 @@ export function Canvas2D() {
   }, [
     activeTool,
     wallAnchor,
+    openingAnchor,
     typedLength,
     hoverPoint,
     wallSnapResult,
@@ -1706,6 +1799,7 @@ export function Canvas2D() {
 
   const hasActiveDraftingChain = () =>
     wallAnchor !== null ||
+    openingAnchor !== null ||
     roomPoints.length > 0 ||
     calibrateStart !== null ||
     measureSegment !== null ||
@@ -1714,6 +1808,8 @@ export function Canvas2D() {
 
   const cancelDraftingChain = () => {
     resetWallChain();
+    setOpeningAnchor(null);
+    setOpeningSpanPreview(null);
     setRoomPoints([]);
     setCalibrateStart(null);
     setMeasureSegment(null);
@@ -1909,13 +2005,93 @@ export function Canvas2D() {
     });
 
     if (activeTool === 'door' || activeTool === 'window') {
-      const hit = findNearestWall(rawWorld, activeFloor.walls, Math.max(25, 22 / camera.scale));
+      const altDown = Boolean(evt.altKey || altPressedRef.current);
+
+      if (openingPlacementMode === 'two-point') {
+        if (openingAnchor === null) {
+          // Click 1: lock host wall and first jamb offset
+          const proj = projectOpeningStartPoint({
+            cursorWorld: rawWorld,
+            visibleWalls,
+            visibleOpenings,
+            snap,
+            cameraScale: camera.scale,
+            altKey: altDown,
+          });
+          if (!proj) return;
+          if (proj.blockedByExistingOpening) {
+            notify('Punto occupato da un’altra apertura esistente sul muro.', 'warn');
+            return;
+          }
+          if (!proj.hasMinSpace) {
+            notify(
+              `Spazio libero insufficiente su questo tratto di muro (min. ${MIN_OPENING_WIDTH_CM} cm).`,
+              'warn',
+            );
+            return;
+          }
+          setOpeningAnchor({ wallId: proj.wall.id, offset1: proj.offset });
+          setOpeningHoverStart(null);
+          const initialSpan = computeTwoPointOpeningSpan({
+            wall: proj.wall,
+            offset1: proj.offset,
+            cursorWorld: rawWorld,
+            visibleWalls,
+            visibleOpenings,
+            snap,
+            cameraScale: camera.scale,
+            altKey: altDown,
+          });
+          setOpeningSpanPreview(initialSpan);
+          return;
+        }
+
+        // Click 2: validate and commit opening along the locked host wall
+        const lockedWall = wallMap.get(openingAnchor.wallId);
+        if (!lockedWall) {
+          setOpeningAnchor(null);
+          setOpeningSpanPreview(null);
+          return;
+        }
+        const span = computeTwoPointOpeningSpan({
+          wall: lockedWall,
+          offset1: openingAnchor.offset1,
+          cursorWorld: rawWorld,
+          visibleWalls,
+          visibleOpenings,
+          snap,
+          cameraScale: camera.scale,
+          altKey: altDown,
+        });
+        if (!span.valid) {
+          setOpeningSpanPreview(span);
+          return;
+        }
+
+        const id = addOpening({
+          wallId: lockedWall.id,
+          offsetFromStart: span.centerOffset,
+          width: span.width,
+          height: draft.openingHeightCm,
+          sillHeight: draft.openingType === 'window' ? draft.openingSillCm : 0,
+          type: draft.openingType,
+          swingDirection: openingSwingDirection,
+        });
+        triggerInvalidate3D();
+        setSelection({ kind: 'opening', id });
+        setOpeningAnchor(null);
+        setOpeningSpanPreview(null);
+        return;
+      }
+
+      // Classic 1-click fixed-width mode
+      const hit = findNearestWall(rawWorld, visibleWalls, Math.max(25, 22 / camera.scale));
       if (!hit) {
         notify('Clicca direttamente su un muro esistente per inserire porte o finestre.', 'warn');
         return;
       }
       const wLen = wallLength(hit.wall);
-      const openingW = Math.min(draft.openingWidthCm, Math.max(40, wLen - 10));
+      const openingW = Math.min(draft.openingWidthCm, Math.max(MIN_OPENING_WIDTH_CM, wLen - 10));
       const halfW = openingW / 2;
       const clampedOffset = Math.max(
         halfW,
@@ -1928,8 +2104,9 @@ export function Canvas2D() {
         height: draft.openingHeightCm,
         sillHeight: draft.openingType === 'window' ? draft.openingSillCm : 0,
         type: draft.openingType,
-        swingDirection: 'left_in',
+        swingDirection: openingSwingDirection,
       });
+      triggerInvalidate3D();
       setSelection({ kind: 'opening', id });
       return;
     }
@@ -2273,7 +2450,70 @@ export function Canvas2D() {
     }
 
     if (activeTool === 'door' || activeTool === 'window') {
-      const hit = findNearestWall(rawWorld, activeFloor.walls, Math.max(25, 22 / camera.scale));
+      const altDown = Boolean(e.evt.altKey || altPressedRef.current);
+      const mapOpeningSnap = (kind: OpeningSnapKind): SnapKind => {
+        if (kind === 'midpoint') return 'midpoint';
+        if (kind === 'opening_edge' || kind === 'wall_corner') return 'tracking';
+        if (kind === 'grid') return 'grid';
+        return 'wall';
+      };
+
+      if (openingPlacementMode === 'two-point') {
+        setOpeningPreview(null);
+
+        if (openingAnchor !== null) {
+          const lockedWall = wallMap.get(openingAnchor.wallId);
+          if (!lockedWall) {
+            setOpeningAnchor(null);
+            setOpeningSpanPreview(null);
+            return;
+          }
+          const span = computeTwoPointOpeningSpan({
+            wall: lockedWall,
+            offset1: openingAnchor.offset1,
+            cursorWorld: rawWorld,
+            visibleWalls,
+            visibleOpenings,
+            snap,
+            cameraScale: camera.scale,
+            altKey: altDown,
+          });
+          setOpeningHoverStart(null);
+          setOpeningSpanPreview(span);
+          const endPt = pointAlongWall(lockedWall, span.offset2);
+          const mappedSnap = mapOpeningSnap(span.snapKind);
+          setHoverPoint(endPt);
+          setHoverSnapKind(mappedSnap);
+          scheduleCursorFeedback(endPt, mappedSnap);
+          return;
+        }
+
+        setOpeningSpanPreview(null);
+        const proj = projectOpeningStartPoint({
+          cursorWorld: rawWorld,
+          visibleWalls,
+          visibleOpenings,
+          snap,
+          cameraScale: camera.scale,
+          altKey: altDown,
+        });
+        setOpeningHoverStart(proj);
+        if (proj) {
+          const mappedSnap = mapOpeningSnap(proj.snapKind);
+          setHoverPoint(proj.point);
+          setHoverSnapKind(mappedSnap);
+          scheduleCursorFeedback(proj.point, mappedSnap);
+        } else {
+          setHoverPoint(rawWorld);
+          setHoverSnapKind('none');
+          scheduleCursorFeedback(rawWorld, 'none');
+        }
+        return;
+      }
+
+      setOpeningHoverStart(null);
+      setOpeningSpanPreview(null);
+      const hit = findNearestWall(rawWorld, visibleWalls, Math.max(25, 22 / camera.scale));
       if (hit) {
         const wLen = wallLength(hit.wall);
         const halfW = Math.min(draft.openingWidthCm, wLen) / 2;
@@ -2295,6 +2535,8 @@ export function Canvas2D() {
     }
 
     setOpeningPreview(null);
+    setOpeningHoverStart(null);
+    setOpeningSpanPreview(null);
 
     if (activeTool === 'mep_node') {
       const wallSnap = snapMepNodeToWall(
@@ -2556,6 +2798,47 @@ export function Canvas2D() {
           <span className="hidden sm:inline text-canvas-borderStrong">|</span>
           <span className="hidden sm:inline text-[10px] text-ink-muted">
             Tab cambia filo · Shift libera angolo · Alt disattiva snap · Esc termina
+          </span>
+        </div>
+      )}
+
+      {/* Floating Opening Placement Mode Pill (Da punto a punto | Misura fissa) */}
+      {(activeTool === 'door' || activeTool === 'window') && (
+        <div
+          className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-sm border border-canvas-borderStrong bg-canvas-surface/95 px-2.5 py-1.5 font-mono text-[11px] text-ink-primary shadow-md backdrop-blur-[2px]"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <span className="text-[10px] uppercase tracking-wider text-ink-muted">Inserimento:</span>
+          <div className="inline-flex rounded-sm border border-canvas-borderStrong bg-canvas-bg p-0.5">
+            {(
+              [
+                ['two-point', 'Da punto a punto'],
+                ['fixed', 'Misura fissa'],
+              ] as const
+            ).map(([mode, label]: readonly [OpeningPlacementMode, string]) => {
+              const active = openingPlacementMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setOpeningPlacementMode(mode)}
+                  className={`rounded-sm px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    active
+                      ? 'bg-[#EA580C] text-white shadow-xs'
+                      : 'text-ink-secondary hover:bg-canvas-panel hover:text-ink-primary'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="hidden sm:inline text-canvas-borderStrong">|</span>
+          <span className="hidden sm:inline text-[10px] text-ink-muted">
+            {openingPlacementMode === 'two-point'
+              ? 'Clic 1 stipite · Clic 2 larghezza · R verso porta · Alt no snap · Esc annulla'
+              : `Clic su muro (${draft.openingWidthCm} cm) · R verso porta · Esc annulla`}
           </span>
         </div>
       )}
@@ -4120,7 +4403,7 @@ export function Canvas2D() {
             </Group>
           )}
 
-          {/* Live Opening Placement Ghost */}
+          {/* Live Opening Placement Ghost (Fixed 1-click mode) */}
           {openingPreview && (
             <OpeningSymbol2D
               opening={{
@@ -4131,15 +4414,224 @@ export function Canvas2D() {
                 height: draft.openingHeightCm,
                 sillHeight: draft.openingSillCm,
                 type: draft.openingType,
-                swingDirection: 'left_in',
+                swingDirection: openingSwingDirection,
               }}
               wall={openingPreview.wall}
               selected
+              previewState="valid"
               scale={camera.scale}
               onSelect={() => {}}
               onDragOffset={() => {}}
             />
           )}
+
+          {/* Live Two-Point Opening Placement: State 0 (Hover jamb tick + wall end distances) */}
+          {openingPlacementMode === 'two-point' && openingHoverStart && !openingSpanPreview && (() => {
+            const w = openingHoverStart.wall;
+            const angleDeg = wallAngleDeg(w);
+            const halfT = w.thickness / 2;
+            const tickOverhang = 5 / camera.scale;
+            const blocked =
+              openingHoverStart.blockedByExistingOpening || !openingHoverStart.hasMinSpace;
+            const accent = blocked ? '#DC2626' : '#EA580C';
+            const badgeText = openingHoverStart.blockedByExistingOpening
+              ? 'Occupato'
+              : !openingHoverStart.hasMinSpace
+                ? `Spazio < ${MIN_OPENING_WIDTH_CM} cm`
+                : `← ${openingHoverStart.distFromStart} | ${openingHoverStart.distFromEnd} → cm`;
+            const snapTag =
+              !blocked &&
+              openingHoverStart.snapLabel &&
+              openingHoverStart.snapKind !== 'grid'
+                ? ` · ${openingHoverStart.snapLabel}`
+                : '';
+            const fullText = `${badgeText}${snapTag}`;
+            const badgeW = Math.max(84, fullText.length * 6.4 + 14) / camera.scale;
+            const badgeH = 19 / camera.scale;
+            return (
+              <Group
+                x={openingHoverStart.point.x}
+                y={openingHoverStart.point.y}
+                rotation={angleDeg}
+                listening={false}
+              >
+                <Line
+                  points={[0, -(halfT + tickOverhang), 0, halfT + tickOverhang]}
+                  stroke={accent}
+                  strokeWidth={2.4 / camera.scale}
+                  lineCap="round"
+                />
+                <Circle
+                  x={0}
+                  y={0}
+                  radius={3.5 / camera.scale}
+                  fill={accent}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.2 / camera.scale}
+                />
+                <Group
+                  x={0}
+                  y={-(halfT + 18 / camera.scale)}
+                  rotation={-angleDeg}
+                  listening={false}
+                >
+                  <Rect
+                    x={-badgeW / 2}
+                    y={-badgeH / 2}
+                    width={badgeW}
+                    height={badgeH}
+                    cornerRadius={3 / camera.scale}
+                    fill={blocked ? '#DC2626' : '#1E1F1D'}
+                    stroke={accent}
+                    strokeWidth={1.1 / camera.scale}
+                    opacity={0.95}
+                  />
+                  <Text
+                    x={-badgeW / 2}
+                    y={-5.5 / camera.scale}
+                    width={badgeW}
+                    align="center"
+                    text={fullText}
+                    fontSize={10.5 / camera.scale}
+                    fontFamily="JetBrains Mono, Consolas, monospace"
+                    fontStyle="bold"
+                    fill="#FFFFFF"
+                  />
+                </Group>
+              </Group>
+            );
+          })()}
+
+          {/* Live Two-Point Opening Placement: State 1 (Stretched opening preview + width badge) */}
+          {openingPlacementMode === 'two-point' && openingSpanPreview && (() => {
+            const span = openingSpanPreview;
+            const w = span.wall;
+            const angleDeg = wallAngleDeg(w);
+            const halfT = w.thickness / 2;
+            const tickOverhang = 6 / camera.scale;
+            const accent = span.valid ? '#EA580C' : '#DC2626';
+            const p1 = pointAlongWall(w, span.offset1);
+            const p2 = pointAlongWall(w, span.offset2);
+            const centerPt = pointAlongWall(w, span.centerOffset);
+            const widthNum = Math.round(span.width);
+            const widthLabel =
+              span.invalidReason === 'overlap'
+                ? 'Sovrapposizione'
+                : span.invalidReason === 'too_narrow'
+                  ? `${widthNum} cm · Min. ${MIN_OPENING_WIDTH_CM} cm`
+                  : `${widthNum} cm`;
+            const extraTag =
+              span.valid && span.snapLabel && span.snapKind !== 'grid'
+                ? ` · ${span.snapLabel}`
+                : '';
+            const fullLabel = `${widthLabel}${extraTag}`;
+            const badgeW = Math.max(66, fullLabel.length * 7.2 + 18) / camera.scale;
+            const badgeH = 22 / camera.scale;
+            const blockerPt =
+              span.clampedByAdjacentOpening && span.blockingEdgeOffset !== undefined
+                ? pointAlongWall(w, span.blockingEdgeOffset)
+                : null;
+
+            return (
+              <Group listening={false}>
+                {span.width >= 1 && (
+                  <OpeningSymbol2D
+                    opening={{
+                      id: 'preview-2pt',
+                      wallId: w.id,
+                      offsetFromStart: span.centerOffset,
+                      width: span.width,
+                      height: draft.openingHeightCm,
+                      sillHeight: draft.openingType === 'window' ? draft.openingSillCm : 0,
+                      type: draft.openingType,
+                      swingDirection: openingSwingDirection,
+                    }}
+                    wall={w}
+                    selected
+                    previewState={span.valid ? 'valid' : 'invalid'}
+                    scale={camera.scale}
+                    onSelect={() => {}}
+                    onDragOffset={() => {}}
+                  />
+                )}
+
+                {/* Locked first jamb marker (P1) */}
+                <Group x={p1.x} y={p1.y} rotation={angleDeg}>
+                  <Line
+                    points={[0, -(halfT + tickOverhang), 0, halfT + tickOverhang]}
+                    stroke="#EA580C"
+                    strokeWidth={2.5 / camera.scale}
+                    lineCap="round"
+                  />
+                  <Circle
+                    x={0}
+                    y={0}
+                    radius={3.8 / camera.scale}
+                    fill="#EA580C"
+                    stroke="#FFFFFF"
+                    strokeWidth={1.3 / camera.scale}
+                  />
+                </Group>
+
+                {/* Live second jamb marker (P2) */}
+                <Group x={p2.x} y={p2.y} rotation={angleDeg}>
+                  <Line
+                    points={[0, -(halfT + tickOverhang), 0, halfT + tickOverhang]}
+                    stroke={accent}
+                    strokeWidth={2.2 / camera.scale}
+                    lineCap="round"
+                  />
+                  <Circle
+                    x={0}
+                    y={0}
+                    radius={3.2 / camera.scale}
+                    fill={accent}
+                    stroke="#FFFFFF"
+                    strokeWidth={1.1 / camera.scale}
+                  />
+                </Group>
+
+                {/* Red stop marker if clamped against an adjacent opening */}
+                {blockerPt && (
+                  <Group x={blockerPt.x} y={blockerPt.y} rotation={angleDeg}>
+                    <Line
+                      points={[0, -(halfT + tickOverhang * 1.4), 0, halfT + tickOverhang * 1.4]}
+                      stroke="#DC2626"
+                      strokeWidth={3 / camera.scale}
+                      lineCap="round"
+                    />
+                  </Group>
+                )}
+
+                {/* Prominent upright live width badge */}
+                <Group x={centerPt.x} y={centerPt.y} rotation={angleDeg}>
+                  <Group x={0} y={-(halfT + 22 / camera.scale)} rotation={-angleDeg}>
+                    <Rect
+                      x={-badgeW / 2}
+                      y={-badgeH / 2}
+                      width={badgeW}
+                      height={badgeH}
+                      cornerRadius={4 / camera.scale}
+                      fill={accent}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.2 / camera.scale}
+                    />
+                    <Text
+                      x={-badgeW / 2}
+                      y={-6 / camera.scale}
+                      width={badgeW}
+                      align="center"
+                      text={fullLabel}
+                      fontSize={11.5 / camera.scale}
+                      fontFamily="JetBrains Mono, Consolas, monospace"
+                      fontStyle="bold"
+                      fill="#FFFFFF"
+                    />
+                  </Group>
+                </Group>
+              </Group>
+            );
+          })()}
 
           {/* Live Room Polygon Preview */}
           {activeTool === 'room' && roomPoints.length > 0 && (
