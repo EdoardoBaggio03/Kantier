@@ -18,6 +18,7 @@ import type {
   Room,
   SavedView3D,
   SiteNote,
+  TitleBlockMeta,
   UnitMode,
   VatRate,
   Wall,
@@ -93,6 +94,8 @@ export interface ProjectStore {
   setProjectName: (name: string) => void;
   setUnit: (unit: UnitMode) => void;
   setHasGas: (hasGas: boolean) => void;
+  setNorthAngle: (angleDeg: number) => void;
+  updateTitleBlock: (patch: Partial<TitleBlockMeta>) => void;
 
   // Floorplan actions (on active floor)
   setFloorplan: (patch: Partial<FloorplanBackground>, floorId?: string) => void;
@@ -258,6 +261,30 @@ export const useProjectStore = create<ProjectStore>()(
           project: touch({
             ...state.project,
             meta: { ...state.project.meta, hasGas },
+          }),
+        })),
+
+      setNorthAngle: (angleDeg) =>
+        set((state) => {
+          const normalized = Number.isFinite(angleDeg)
+            ? ((Math.round(angleDeg * 10) / 10) % 360 + 360) % 360
+            : 0;
+          return {
+            project: touch({
+              ...state.project,
+              northAngle: normalized,
+            }),
+          };
+        }),
+
+      updateTitleBlock: (patch) =>
+        set((state) => ({
+          project: touch({
+            ...state.project,
+            titleBlock: {
+              ...(state.project.titleBlock ?? {}),
+              ...patch,
+            },
           }),
         })),
 

@@ -55,6 +55,7 @@ import {
   savePngDataUrl,
 } from '@/services/fileIO';
 import { WallMesh3D } from '@/components/viewport3d/WallMesh3D';
+import { isElementVisibleInPhase } from '@/engine/constructionPhase';
 import { Staircase3D } from '@/components/viewport3d/Staircase3D';
 import { MepNetwork3D } from '@/components/viewport3d/MepNetwork3D';
 import { Furniture3D } from '@/components/viewport3d/Furniture3D';
@@ -498,16 +499,23 @@ const FloorGroup3D = memo(function FloorGroup3D({
   const xrayEnabled = useUiStore((s) => s.xrayEnabled);
   const xrayOpacity = useUiStore((s) => s.xrayOpacity);
   const xrayWireframe = useUiStore((s) => s.xrayWireframe);
+  const phaseView = useUiStore((s) => s.phaseView);
+
+  const visibleWalls = useMemo(
+    () => floor.walls.filter((w) => isElementVisibleInPhase(w.phase, phaseView)),
+    [floor.walls, phaseView],
+  );
 
   const openingsByWall = useMemo(() => {
     const map = new Map<string, Opening[]>();
     for (const op of floor.openings) {
+      if (!isElementVisibleInPhase(op.phase, phaseView)) continue;
       const list = map.get(op.wallId);
       if (list) list.push(op);
       else map.set(op.wallId, [op]);
     }
     return map;
-  }, [floor.openings]);
+  }, [floor.openings, phaseView]);
 
   const stairCutoutsByWall = useMemo(
     () => computeStairArrivalCutouts(floor, allFloors),
@@ -599,12 +607,13 @@ const FloorGroup3D = memo(function FloorGroup3D({
             />
           ))}
 
-          {floor.walls.map((wall) => (
+          {visibleWalls.map((wall) => (
             <WallMesh3D
               key={wall.id}
               wall={wall}
               openings={openingsByWall.get(wall.id) ?? EMPTY_OPENINGS}
               virtualCutouts={stairCutoutsByWall.get(wall.id)}
+              phaseView={phaseView}
               selectedWall={isActiveFloor && selection?.kind === 'wall' && selection.id === wall.id}
               selectedOpeningId={
                 isActiveFloor && selection?.kind === 'opening' ? selection.id : null
@@ -656,6 +665,7 @@ function InvalidateOnChange() {
   const renderSunTimeHours = useUiStore((s) => s.renderSunTimeHours);
   const renderIndoorLights = useUiStore((s) => s.renderIndoorLights);
   const walkMode3D = useUiStore((s) => s.walkMode3D);
+  const phaseView = useUiStore((s) => s.phaseView);
   const invalidate3DCounter = useUiStore((s) => s.invalidate3DCounter);
 
   useEffect(() => {
@@ -683,6 +693,7 @@ function InvalidateOnChange() {
     renderSunTimeHours,
     renderIndoorLights,
     walkMode3D,
+    phaseView,
     invalidate3DCounter,
   ]);
 

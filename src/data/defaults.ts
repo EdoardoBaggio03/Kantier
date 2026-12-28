@@ -486,6 +486,46 @@ export function createDefaultPriceList(): PriceListItem[] {
       wastePercent: 10,
     },
     {
+      id: 'pl-dem-tram',
+      key: 'DEM_TRAM',
+      label: 'Demolizione tramezzi (spessore ≤ 15 cm)',
+      layer: 'structure',
+      unit: 'mq',
+      unitCostMaterial: 4,
+      unitCostLabor: 24,
+      wastePercent: 0,
+    },
+    {
+      id: 'pl-dem-mur',
+      key: 'DEM_MUR',
+      label: 'Demolizione muratura portante / spessa (> 15 cm)',
+      layer: 'structure',
+      unit: 'mq',
+      unitCostMaterial: 8,
+      unitCostLabor: 44,
+      wastePercent: 0,
+    },
+    {
+      id: 'pl-dem-inf',
+      key: 'DEM_INF',
+      label: 'Rimozione infissi esistenti (porte / finestre)',
+      layer: 'structure',
+      unit: 'pz',
+      unitCostMaterial: 5,
+      unitCostLabor: 35,
+      wastePercent: 0,
+    },
+    {
+      id: 'pl-dem-smalt',
+      key: 'DEM_SMALT',
+      label: 'Trasporto e smaltimento macerie a discarica autorizzata',
+      layer: 'structure',
+      unit: 'mc',
+      unitCostMaterial: 35,
+      unitCostLabor: 45,
+      wastePercent: 0,
+    },
+    {
       id: 'pl-corr-20',
       key: 'corrugated_pvc_20',
       label: 'Tubo corrugato PVC Ø20',
@@ -1104,6 +1144,12 @@ export function migrateProject(raw: unknown): KantierProject {
         : {}),
       ...(candidate.warehouseConfig && typeof candidate.warehouseConfig === 'object'
         ? { warehouseConfig: candidate.warehouseConfig }
+        : {}),
+      ...(typeof candidate.northAngle === 'number' && Number.isFinite(candidate.northAngle)
+        ? { northAngle: ((candidate.northAngle % 360) + 360) % 360 }
+        : {}),
+      ...(candidate.titleBlock && typeof candidate.titleBlock === 'object'
+        ? { titleBlock: candidate.titleBlock }
         : {}),
     };
   }

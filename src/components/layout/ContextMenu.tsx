@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Check,
   CheckCircle2,
   ClipboardPaste,
   Copy,
@@ -20,6 +21,12 @@ import {
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
 import {
+  CONSTRUCTION_PHASE_META,
+  CONSTRUCTION_PHASE_ORDER,
+  resolveConstructionPhase,
+} from '@/engine/constructionPhase';
+import type { ConstructionPhase } from '@/types/project';
+import {
   copySelection,
   cutSelection,
   deleteSelection,
@@ -36,6 +43,8 @@ interface MenuItemDef {
   label: string;
   shortcut?: string;
   icon: LucideIcon;
+  dotColor?: string;
+  checked?: boolean;
   destructive?: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -270,6 +279,16 @@ export function ContextMenu() {
       },
     );
   } else if (target?.kind === 'wall') {
+    const activeFl = useProjectStore
+      .getState()
+      .project.floors.find((f) => f.id === activeFloorId);
+    const currentWall = activeFl?.walls.find((w) => w.id === target.id);
+    const currentPhase = resolveConstructionPhase(currentWall?.phase);
+    const setWallPhase = (phase: ConstructionPhase) => {
+      useProjectStore.getState().updateWall(target.id, { phase }, activeFloorId);
+      notify(`Muro impostato: ${CONSTRUCTION_PHASE_META[phase].label}.`);
+    };
+
     entries.push(
       {
         type: 'item',
@@ -278,6 +297,16 @@ export function ContextMenu() {
         icon: PanelTop,
         onSelect: () => openWallElevation(activeFloorId, target.id, 'A'),
       },
+      { type: 'separator', id: 'sep-phase' },
+      ...CONSTRUCTION_PHASE_ORDER.map<MenuItemDef>((ph) => ({
+        type: 'item',
+        id: `wall-phase-${ph}`,
+        label: `Stato: ${CONSTRUCTION_PHASE_META[ph].label}`,
+        icon: Check,
+        dotColor: CONSTRUCTION_PHASE_META[ph].dotColor,
+        checked: currentPhase === ph,
+        onSelect: () => setWallPhase(ph),
+      })),
       { type: 'separator', id: 'sep-0' },
       {
         type: 'item',
@@ -341,7 +370,39 @@ export function ContextMenu() {
         onSelect: () => deleteSelection(),
       },
     );
-  } else if (target?.kind === 'opening' || target?.kind === 'mep_route') {
+  } else if (target?.kind === 'opening') {
+    const activeFl = useProjectStore
+      .getState()
+      .project.floors.find((f) => f.id === activeFloorId);
+    const currentOp = activeFl?.openings.find((o) => o.id === target.id);
+    const currentPhase = resolveConstructionPhase(currentOp?.phase);
+    const setOpPhase = (phase: ConstructionPhase) => {
+      useProjectStore.getState().updateOpening(target.id, { phase }, activeFloorId);
+      notify(`Apertura impostata: ${CONSTRUCTION_PHASE_META[phase].label}.`);
+    };
+
+    entries.push(
+      ...CONSTRUCTION_PHASE_ORDER.map<MenuItemDef>((ph) => ({
+        type: 'item',
+        id: `opening-phase-${ph}`,
+        label: `Stato: ${CONSTRUCTION_PHASE_META[ph].label}`,
+        icon: Check,
+        dotColor: CONSTRUCTION_PHASE_META[ph].dotColor,
+        checked: currentPhase === ph,
+        onSelect: () => setOpPhase(ph),
+      })),
+      { type: 'separator', id: 'sep-op-del' },
+      {
+        type: 'item',
+        id: 'delete',
+        label: 'Elimina',
+        shortcut: 'Canc',
+        icon: Trash2,
+        destructive: true,
+        onSelect: () => deleteSelection(),
+      },
+    );
+  } else if (target?.kind === 'mep_route') {
     entries.push({
       type: 'item',
       id: 'delete',
@@ -477,18 +538,28 @@ export function ContextMenu() {
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Icon
-                className={`h-3.5 w-3.5 shrink-0 transition-colors ${
-                  entry.disabled
-                    ? 'text-ink-muted/45'
-                    : entry.destructive
-                      ? 'text-ink-secondary group-hover:text-[#B91C1C]'
-                      : 'text-ink-secondary group-hover:text-ink-primary'
-                }`}
-                strokeWidth={1.85}
-              />
+              {entry.dotColor ? (
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15"
+                  style={{ backgroundColor: entry.dotColor }}
+                />
+              ) : (
+                <Icon
+                  className={`h-3.5 w-3.5 shrink-0 transition-colors ${
+                    entry.disabled
+                      ? 'text-ink-muted/45'
+                      : entry.destructive
+                        ? 'text-ink-secondary group-hover:text-[#B91C1C]'
+                        : 'text-ink-secondary group-hover:text-ink-primary'
+                  }`}
+                  strokeWidth={1.85}
+                />
+              )}
               <span className="truncate">{entry.label}</span>
             </span>
+            {entry.checked && (
+              <Check className="h-3.5 w-3.5 shrink-0 text-ink-primary" strokeWidth={2.2} />
+            )}
             {entry.shortcut && (
               <kbd
                 className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-tight ${

@@ -281,7 +281,7 @@ export function UnderlayPopover() {
         }`}
       >
         <ImagePlus className="h-3.5 w-3.5" />
-        <span className="hidden xl:inline">Sottofondo</span>
+        <span className="hidden 2xl:inline">Sottofondo</span>
         {underlay && (
           <span
             className={`h-1.5 w-1.5 rounded-full ${

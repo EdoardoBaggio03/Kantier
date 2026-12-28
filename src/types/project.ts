@@ -54,6 +54,19 @@ export interface FloorplanBackground {
 
 export type WallType = 'load_bearing' | 'partition';
 
+export type ConstructionPhase = 'existing' | 'demolish' | 'new';
+
+export type PhaseViewMode = 'existing' | 'comparative' | 'proposed';
+
+export interface TitleBlockMeta {
+  technician?: string;
+  practiceRef?: string;
+  revision?: string;
+  scaleLabel?: string;
+  drawingTitle?: string;
+  sheetCode?: string;
+}
+
 export type FinishMaterial =
   | 'raw_plaster'
   | 'white_plaster'
@@ -94,6 +107,8 @@ export interface Wall {
   /** Wall height in cm (e.g. 270) */
   height: number;
   type: WallType;
+  /** Optional renovation phase (undefined treated as 'existing') */
+  phase?: ConstructionPhase;
   material?: FinishMaterial;
   /** Optional per-face interior/exterior finish for Lato A (+nA) */
   finishSideA?: WallFaceFinish;
@@ -118,6 +133,8 @@ export interface Opening {
   sillHeight: number;
   type: OpeningType;
   swingDirection: SwingDirection;
+  /** Optional renovation phase (undefined treated as 'existing') */
+  phase?: ConstructionPhase;
 }
 
 export type RoomType =
@@ -279,7 +296,7 @@ export interface FurnitureItem {
   shopping?: FurnitureShoppingInfo;
 }
 
-export type PriceUnit = 'm' | 'pz' | 'mq';
+export type PriceUnit = 'm' | 'pz' | 'mq' | 'mc';
 
 export type VatRate = 4 | 10 | 22;
 
@@ -505,6 +522,10 @@ export interface KantierProject {
   quoteMeta?: QuoteMetadata;
   /** Optional supplier/warehouse material ordering parameters & waste factors */
   warehouseConfig?: WarehouseConfig;
+  /** Optional North orientation in degrees clockwise (0 = North up) */
+  northAngle?: number;
+  /** Optional technical drawing title block metadata */
+  titleBlock?: TitleBlockMeta;
 }
 
 /** Legacy v1 single-floor shape retained solely for automatic load migration */

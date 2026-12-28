@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from '
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { ThreeEvent } from '@react-three/fiber';
-import type { Opening, Wall } from '@/types/project';
+import type { ConstructionPhase, Opening, PhaseViewMode, Wall } from '@/types/project';
+import { resolveOpeningEffectivePhase } from '@/engine/constructionPhase';
 import {
   CM_TO_M,
   buildWallGeometry,
@@ -45,6 +46,7 @@ interface OpeningMesh3DProps {
   selected: boolean;
   xrayEnabled: boolean;
   effectiveOpacity: number;
+  comparativePhase?: ConstructionPhase | null;
   onSelect: (id: string) => void;
 }
 
@@ -54,6 +56,7 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
   selected,
   xrayEnabled,
   effectiveOpacity,
+  comparativePhase,
   onSelect,
 }: OpeningMesh3DProps) {
   const renderRealistic = useUiStore((s) => s.renderQuality === 'realistic');
@@ -77,9 +80,16 @@ const OpeningMesh3D = memo(function OpeningMesh3D({
     ? '#0EA5E9'
     : selected
       ? '#0284C7'
-      : '#3F423E';
-  const isTransparent = xrayEnabled || effectiveOpacity < 0.99;
-  const frameOpacity = xrayEnabled ? Math.max(0.35, effectiveOpacity) : effectiveOpacity;
+      : comparativePhase === 'demolish'
+        ? '#CA8A04'
+        : comparativePhase === 'new'
+          ? '#DC2626'
+          : '#3F423E';
+  const phaseOpacityMul =
+    comparativePhase === 'demolish' ? 0.65 : comparativePhase === 'new' ? 0.85 : 1;
+  const resolvedOpOpacity = Math.min(effectiveOpacity, phaseOpacityMul);
+  const isTransparent = xrayEnabled || resolvedOpOpacity < 0.99;
+  const frameOpacity = xrayEnabled ? Math.max(0.35, resolvedOpOpacity) : resolvedOpOpacity;
 
   const isDoor = opening.type === 'door' || opening.type === 'french_door';
   const hasGlass = opening.type === 'window' || opening.type === 'french_door';
@@ -763,6 +773,7 @@ export interface WallMesh3DProps {
   wall: Wall;
   openings: Opening[];
   virtualCutouts?: Opening[];
+  phaseView: PhaseViewMode;
   selectedWall: boolean;
   selectedOpeningId: string | null;
   layerOpacity: number;
@@ -777,6 +788,7 @@ export const WallMesh3D = memo(function WallMesh3D({
   wall,
   openings,
   virtualCutouts,
+  phaseView,
   selectedWall,
   selectedOpeningId,
   layerOpacity,
@@ -832,24 +844,36 @@ export const WallMesh3D = memo(function WallMesh3D({
     };
   }, [edgesGeometry]);
 
+  const comparativePhase: ConstructionPhase | null =
+    phaseView === 'comparative' && (wall.phase === 'demolish' || wall.phase === 'new')
+      ? wall.phase
+      : null;
+
+  const phaseOpacityFactor =
+    comparativePhase === 'demolish' ? 0.65 : comparativePhase === 'new' ? 0.85 : 1;
+
   const effectiveOpacity = xrayEnabled
-    ? Math.max(0, Math.min(1, xrayOpacity * layerOpacity))
-    : layerOpacity;
+    ? Math.max(0, Math.min(1, xrayOpacity * layerOpacity * phaseOpacityFactor))
+    : Math.max(0, Math.min(1, layerOpacity * phaseOpacityFactor));
 
   const isTransparent = xrayEnabled || effectiveOpacity < 0.99;
 
   const baseColor = selectedWall
     ? '#93C5FD'
-    : wall.type === 'load_bearing'
-      ? '#C8C4BB'
-      : '#E5E2D9';
+    : comparativePhase === 'demolish'
+      ? '#FACC15'
+      : comparativePhase === 'new'
+        ? '#EF4444'
+        : wall.type === 'load_bearing'
+          ? '#C8C4BB'
+          : '#E5E2D9';
 
   const pbr = useMemo(
     () =>
-      selectedWall || xrayEnabled
+      selectedWall || xrayEnabled || comparativePhase !== null
         ? {
             color: baseColor,
-            roughness: 0.9,
+            roughness: 0.85,
             metalness: 0.01,
             map: null,
             roughnessMap: null,
@@ -858,10 +882,11 @@ export const WallMesh3D = memo(function WallMesh3D({
             envMapIntensity: 1,
           }
         : getPbrMaterialSpec(wall.material, baseColor, renderRealistic),
-    [selectedWall, xrayEnabled, wall.material, baseColor, renderRealistic],
+    [selectedWall, xrayEnabled, comparativePhase, wall.material, baseColor, renderRealistic],
   );
 
-  const useSplitMaterials = hasFaceFinishes && !selectedWall && !xrayEnabled;
+  const useSplitMaterials =
+    hasFaceFinishes && !selectedWall && !xrayEnabled && comparativePhase === null;
 
   const pbrSideA = useMemo(
     () =>
@@ -881,9 +906,13 @@ export const WallMesh3D = memo(function WallMesh3D({
 
   const edgeColor = selectedWall
     ? '#0284C7'
-    : wall.type === 'load_bearing'
-      ? '#373A36'
-      : '#6E7068';
+    : comparativePhase === 'demolish'
+      ? '#A16207'
+      : comparativePhase === 'new'
+        ? '#991B1B'
+        : wall.type === 'load_bearing'
+          ? '#373A36'
+          : '#6E7068';
 
   const handleWallClick = (e: ThreeEvent<MouseEvent>) => {
     const ui = useUiStore.getState();
@@ -992,30 +1021,37 @@ export const WallMesh3D = memo(function WallMesh3D({
         </mesh>
       )}
 
-      {/* Architectural crisp edge overlay (hidden in Realistic mode unless selected or X-Ray) */}
-      {(!renderRealistic || selectedWall || xrayEnabled) && (
+      {/* Architectural crisp edge overlay (hidden in Realistic mode unless selected, X-Ray, or Gialli/Rossi) */}
+      {(!renderRealistic || selectedWall || xrayEnabled || comparativePhase !== null) && (
         <lineSegments geometry={edgesGeometry} raycast={NOOP_RAYCAST}>
           <lineBasicMaterial
             color={edgeColor}
             transparent
-            opacity={selectedWall ? 1 : xrayEnabled ? 0.85 : 0.32}
+            opacity={selectedWall ? 1 : comparativePhase !== null ? 0.9 : xrayEnabled ? 0.85 : 0.32}
             depthWrite={false}
           />
         </lineSegments>
       )}
 
       {/* Openings belonging to this wall */}
-      {openings.map((op) => (
-        <OpeningMesh3D
-          key={op.id}
-          opening={op}
-          wallThicknessM={transform.thicknessM}
-          selected={selectedOpeningId === op.id}
-          xrayEnabled={xrayEnabled}
-          effectiveOpacity={effectiveOpacity}
-          onSelect={onSelectOpening}
-        />
-      ))}
+      {openings.map((op) => {
+        const effOpPhase =
+          phaseView === 'comparative' ? resolveOpeningEffectivePhase(op, wall) : 'existing';
+        const opCompPhase =
+          effOpPhase === 'demolish' || effOpPhase === 'new' ? effOpPhase : null;
+        return (
+          <OpeningMesh3D
+            key={op.id}
+            opening={op}
+            wallThicknessM={transform.thicknessM}
+            selected={selectedOpeningId === op.id}
+            xrayEnabled={xrayEnabled}
+            effectiveOpacity={effectiveOpacity}
+            comparativePhase={opCompPhase}
+            onSelect={onSelectOpening}
+          />
+        );
+      })}
     </group>
   );
 });

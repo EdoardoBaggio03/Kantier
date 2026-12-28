@@ -4,6 +4,7 @@ import {
   Grid,
   CornerDownRight,
   Ruler,
+  ScanLine,
   MapPin,
   Tag,
   AlertCircle,
@@ -109,6 +110,8 @@ export function StatusBar() {
   const updateSnap = useUiStore((s) => s.updateSnap);
   const showDynamicRulers = useUiStore((s) => s.showDynamicRulers);
   const toggleDynamicRulers = useUiStore((s) => s.toggleDynamicRulers);
+  const showAutoDimensions = useUiStore((s) => s.showAutoDimensions);
+  const toggleAutoDimensions = useUiStore((s) => s.toggleAutoDimensions);
   const showSiteNotes = useUiStore((s) => s.showSiteNotes);
   const toggleSiteNotes = useUiStore((s) => s.toggleSiteNotes);
   const showOpeningCodes = useUiStore((s) => s.showOpeningCodes);
@@ -226,6 +229,20 @@ export function StatusBar() {
         >
           <Ruler className="h-3 w-3" />
           <span>QUOTE</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleAutoDimensions}
+          title="Mostra/nascondi catene di quote automatiche esterne e interne in pianta 2D"
+          className={`flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] border transition-colors ${
+            showAutoDimensions
+              ? 'border-ink-primary bg-ink-primary text-white'
+              : 'border-canvas-border bg-transparent text-ink-muted hover:text-ink-primary'
+          }`}
+        >
+          <ScanLine className="h-3 w-3" />
+          <span>CATENE</span>
         </button>
 
         <button

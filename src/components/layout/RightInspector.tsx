@@ -49,6 +49,11 @@ import { WallFinishInspector } from '@/components/layout/WallFinishInspector';
 import { FurnitureShoppingInspector } from '@/components/layout/FurnitureShoppingInspector';
 import { NumericInput } from '@/components/ui/NumericInput';
 import {
+  CONSTRUCTION_PHASE_META,
+  CONSTRUCTION_PHASE_ORDER,
+  resolveConstructionPhase,
+} from '@/engine/constructionPhase';
+import {
   FLOOR_MATERIAL_OPTIONS,
   WALL_MATERIAL_OPTIONS,
 } from '@/engine/pbrMaterials';
@@ -756,6 +761,36 @@ export function RightInspector() {
               </button>
             </div>
 
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-ink-secondary">
+                Stato (Gialli e Rossi)
+              </span>
+              <div className="grid grid-cols-3 gap-1">
+                {CONSTRUCTION_PHASE_ORDER.map((ph) => {
+                  const meta = CONSTRUCTION_PHASE_META[ph];
+                  const active = resolveConstructionPhase(selectedWall.phase) === ph;
+                  return (
+                    <button
+                      key={ph}
+                      type="button"
+                      onClick={() => updateWall(selectedWall.id, { phase: ph })}
+                      className={`flex items-center justify-center gap-1 rounded-sm border px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'border-ink-primary bg-ink-primary text-white'
+                          : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:border-canvas-borderStrong hover:text-ink-primary'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: meta.dotColor }}
+                      />
+                      <span className="truncate">{meta.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <label className="flex flex-col gap-1">
               <span className="text-[11px] font-medium text-ink-secondary">Tipologia</span>
               <select
@@ -903,6 +938,36 @@ export function RightInspector() {
                 <Trash2 className="h-3.5 w-3.5" />
                 Elimina
               </button>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-ink-secondary">
+                Stato (Gialli e Rossi)
+              </span>
+              <div className="grid grid-cols-3 gap-1">
+                {CONSTRUCTION_PHASE_ORDER.map((ph) => {
+                  const meta = CONSTRUCTION_PHASE_META[ph];
+                  const active = resolveConstructionPhase(selectedOpening.phase) === ph;
+                  return (
+                    <button
+                      key={ph}
+                      type="button"
+                      onClick={() => updateOpening(selectedOpening.id, { phase: ph })}
+                      className={`flex items-center justify-center gap-1 rounded-sm border px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'border-ink-primary bg-ink-primary text-white'
+                          : 'border-canvas-border bg-canvas-surface text-ink-secondary hover:border-canvas-borderStrong hover:text-ink-primary'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: meta.dotColor }}
+                      />
+                      <span className="truncate">{meta.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <label className="flex flex-col gap-1">

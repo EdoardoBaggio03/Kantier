@@ -148,6 +148,7 @@ export function computeProjectMetrics(project: KantierProject): ProjectMetrics {
 
   const bom = computeBom(project, 'all', 10);
   const bomByCategory: Record<BomCategory, number> = {
+    demolition: 0,
     structure: 0,
     electrical: 0,
     plumbing: 0,
@@ -276,6 +277,7 @@ export function compareVariants(
   );
 
   const bomCategories: BomCategory[] = [
+    'demolition',
     'structure',
     'electrical',
     'plumbing',

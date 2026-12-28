@@ -23,8 +23,9 @@ import { ShoppingListPanel } from '@/components/modules/ShoppingListPanel';
 import { WarehousePanel } from '@/components/modules/WarehousePanel';
 import { PriceListPanel } from '@/components/modules/PriceListPanel';
 import { hasPopulatedShoppingInfo } from '@/engine/shoppingList';
-import { LAYER_META, getActiveFloor } from '@/data/defaults';
+import { getActiveFloor } from '@/data/defaults';
 import {
+  BOM_CATEGORY_COLORS,
   BOM_CATEGORY_LABELS,
   BOM_CATEGORY_ORDER,
   buildBomCsv,
@@ -482,9 +483,11 @@ export function BomPanel() {
                 </button>
                 {BOM_CATEGORY_ORDER.filter(
                   (cat) =>
-                    cat !== 'gas' ||
-                    project.meta.hasGas === true ||
-                    report.categories.some((c) => c.category === 'gas'),
+                    (cat !== 'gas' ||
+                      project.meta.hasGas === true ||
+                      report.categories.some((c) => c.category === 'gas')) &&
+                    (cat !== 'demolition' ||
+                      report.categories.some((c) => c.category === 'demolition')),
                 ).map((cat) => (
                   <button
                     key={cat}
@@ -498,7 +501,7 @@ export function BomPanel() {
                   >
                     <span
                       className="h-2 w-2 rounded-[1px]"
-                      style={{ backgroundColor: LAYER_META[cat].color }}
+                      style={{ backgroundColor: BOM_CATEGORY_COLORS[cat] }}
                     />
                     <span>{BOM_CATEGORY_LABELS[cat].split(' ')[0]}</span>
                   </button>
@@ -615,7 +618,7 @@ export function BomPanel() {
                         <div className="flex items-center gap-2">
                           <span
                             className="h-2.5 w-2.5 rounded-[1px]"
-                            style={{ backgroundColor: LAYER_META[cat.category].color }}
+                            style={{ backgroundColor: BOM_CATEGORY_COLORS[cat.category] }}
                           />
                           <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-ink-primary">
                             {cat.label}

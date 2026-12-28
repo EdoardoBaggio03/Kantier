@@ -90,7 +90,7 @@ const DEFAULT_CATALOG_BY_CODE = new Map<string, PriceListItem>(
 );
 
 function normalizePriceUnit(raw: string | undefined, fallback: PriceUnit): PriceUnit {
-  if (raw === 'm' || raw === 'pz' || raw === 'mq') return raw;
+  if (raw === 'm' || raw === 'pz' || raw === 'mq' || raw === 'mc') return raw;
   return fallback;
 }
 
@@ -104,7 +104,7 @@ function normalizePriceUnit(raw: string | undefined, fallback: PriceUnit): Price
 export function resolvePriceForCode(
   project: KantierProject,
   code: string,
-  category: LayerId,
+  category: string,
   fallbackUnit: PriceUnit,
   fallbackVatRate: VatRate | 0 = DEFAULT_VAT_RATE,
 ): {
@@ -118,7 +118,8 @@ export function resolvePriceForCode(
   label?: string;
   unit: PriceUnit;
 } {
-  const exactBase = project.priceList.find((p) => p.key === code);
+  const exactBase =
+    project.priceList.find((p) => p.key === code) ?? DEFAULT_CATALOG_BY_CODE.get(code);
   const sameLayerBase =
     exactBase ??
     project.priceList.find((p) => p.layer === category && p.unit === fallbackUnit);

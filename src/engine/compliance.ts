@@ -23,6 +23,7 @@ import {
   evaluateFloorStructuralClashes,
   evaluateInterFloorDrainStacks,
 } from '@/engine/structuralClash';
+import { isElementVisibleInPhase } from '@/engine/constructionPhase';
 
 export function getIssueCategory(issue: ComplianceIssue): ComplianceCategory {
   if (issue.category) return issue.category;
@@ -99,12 +100,26 @@ function distancePointToPolygonBoundary(pt: Point2D, polygon: Point2D[]): number
   return minD;
 }
 
+function filterFloorForProposedCompliance(floor: FloorLevel): FloorLevel {
+  const hasDemolished =
+    floor.walls.some((w) => w.phase === 'demolish') ||
+    floor.openings.some((op) => op.phase === 'demolish');
+  if (!hasDemolished) return floor;
+  const walls = floor.walls.filter((w) => isElementVisibleInPhase(w.phase, 'proposed'));
+  const visibleWallIds = new Set(walls.map((w) => w.id));
+  const openings = floor.openings.filter(
+    (op) => visibleWallIds.has(op.wallId) && isElementVisibleInPhase(op.phase, 'proposed'),
+  );
+  return { ...floor, walls, openings };
+}
+
 function evaluateFloorCompliance(
-  floor: FloorLevel,
+  rawFloor: FloorLevel,
   floorLabel: string,
   includeFurnitureClashes: boolean,
   hasGas: boolean,
 ): ComplianceIssue[] {
+  const floor = filterFloorForProposedCompliance(rawFloor);
   const issues: ComplianceIssue[] = [];
   const tag = `[${floorLabel}] `;
 

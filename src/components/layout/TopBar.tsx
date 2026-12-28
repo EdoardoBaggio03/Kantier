@@ -22,9 +22,11 @@ import {
   Check,
   Presentation,
   GitCompareArrows,
+  FileOutput,
 } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useUiStore } from '@/store/useUiStore';
+import { PHASE_VIEW_OPTIONS } from '@/engine/constructionPhase';
 import {
   BUILTIN_DEMO_CONFIG_ID,
   deleteConfiguration,
@@ -44,9 +46,9 @@ import { UnderlayPopover } from '@/components/layout/UnderlayPopover';
 import { SiteNotesPopover } from '@/components/layout/SiteNotesPopover';
 import type { AppModuleTab, ViewMode } from '@/types/tools';
 
-const MODULE_TABS: { id: AppModuleTab; label: string }[] = [
+const MODULE_TABS: { id: AppModuleTab; label: string; shortLabel?: string }[] = [
   { id: 'project', label: 'Progetto' },
-  { id: 'bom', label: 'Computo Metrico' },
+  { id: 'bom', label: 'Computo Metrico', shortLabel: 'Computo' },
   { id: 'compliance', label: 'Normative' },
   { id: 'pricelist', label: 'Listino' },
 ];
@@ -83,6 +85,9 @@ export function TopBar() {
   const setShortcutsModalOpen = useUiStore((s) => s.setShortcutsModalOpen);
   const setAutoMepModalOpen = useUiStore((s) => s.setAutoMepModalOpen);
   const setVariantCompareOpen = useUiStore((s) => s.setVariantCompareOpen);
+  const setExportDrawingsModalOpen = useUiStore((s) => s.setExportDrawingsModalOpen);
+  const phaseView = useUiStore((s) => s.phaseView);
+  const setPhaseView = useUiStore((s) => s.setPhaseView);
   const enterPresentationMode = useUiStore((s) => s.enterPresentationMode);
   const configurations = useUiStore((s) => s.configurations);
   const setConfigurations = useUiStore((s) => s.setConfigurations);
@@ -293,7 +298,7 @@ export function TopBar() {
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-canvas-border bg-canvas-surface px-2.5 select-none">
       {/* Left: Brand + Project Name + File Actions */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1 shrink-0">
         <div className="flex items-center gap-1.5 pr-1.5 border-r border-canvas-border shrink-0">
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -307,18 +312,18 @@ export function TopBar() {
             <polygon points="530,538 812,820 628,820 438,630" fill="#F4F3EF" />
             <rect x="704" y="458" width="108" height="108" fill="#EA580C" />
           </svg>
-          <span className="font-mono text-xs font-bold tracking-[0.16em] text-ink-primary">
+          <span className="hidden 2xl:inline font-mono text-xs font-bold tracking-[0.16em] text-ink-primary">
             KANTIER
           </span>
         </div>
 
         {/* Configuration / Variant Selector Dropdown */}
-        <div ref={configMenuRef} className="relative min-w-0">
+        <div ref={configMenuRef} className="relative">
           <button
             type="button"
             onClick={() => setConfigMenuOpen(!configMenuOpen)}
             title="Gestisci configurazioni e varianti di progetto (salvate in IndexedDB)"
-            className="flex items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors max-w-[175px]"
+            className="flex items-center gap-1.5 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors max-w-[130px] 2xl:max-w-[175px]"
           >
             <Layers className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
             <span className="truncate">
@@ -544,13 +549,20 @@ export function TopBar() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
+              className={`px-2 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-canvas-surface text-ink-primary shadow-sm'
                   : 'text-ink-secondary hover:text-ink-primary'
               }`}
             >
-              {tab.label}
+              {tab.shortLabel ? (
+                <>
+                  <span className="2xl:hidden">{tab.shortLabel}</span>
+                  <span className="hidden 2xl:inline">{tab.label}</span>
+                </>
+              ) : (
+                tab.label
+              )}
             </button>
           );
         })}
@@ -584,6 +596,53 @@ export function TopBar() {
           </div>
         )}
 
+        {activeTab === 'project' && (
+          <div
+            role="group"
+            aria-label="Vista fase lavori (Gialli e Rossi)"
+            className="flex items-center bg-canvas-panel p-0.5 rounded-sm border border-canvas-border"
+          >
+            {PHASE_VIEW_OPTIONS.map((opt) => {
+              const active = phaseView === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPhaseView(opt.id)}
+                  title={`${opt.fullLabel} — ${opt.description}`}
+                  className={`flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded-sm transition-colors whitespace-nowrap ${
+                    active
+                      ? opt.id === 'comparative'
+                        ? 'bg-amber-100 text-amber-950 font-semibold shadow-sm'
+                        : 'bg-canvas-surface text-ink-primary shadow-sm font-semibold'
+                      : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  {opt.id === 'comparative' && (
+                    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                      <span className="h-1.5 w-1.5 rounded-full bg-yellow-400 ring-1 ring-amber-700/40" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                    </span>
+                  )}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {activeTab === 'project' && (
+          <button
+            type="button"
+            onClick={() => setExportDrawingsModalOpen(true)}
+            title="Esporta tavole ufficiali: PDF in scala reale, Fascicolo per mestiere (5 tavole) e DXF AutoCAD"
+            className="flex items-center gap-1 rounded-sm border border-canvas-borderStrong bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
+          >
+            <FileOutput className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Tavole</span>
+          </button>
+        )}
+
         {activeTab === 'project' && <SiteNotesPopover />}
 
         {activeTab === 'project' && (
@@ -594,7 +653,7 @@ export function TopBar() {
             className="flex items-center gap-1 rounded-sm border border-ink-primary bg-ink-primary px-2 py-1 text-xs font-medium text-white hover:bg-layer-structure transition-colors whitespace-nowrap"
           >
             <Presentation className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Presenta</span>
+            <span className="hidden 2xl:inline">Presenta</span>
           </button>
         )}
 
@@ -606,7 +665,7 @@ export function TopBar() {
             className="flex items-center gap-1 rounded-sm border border-canvas-border bg-canvas-bg px-2 py-1 text-xs font-medium text-ink-primary hover:bg-canvas-panel transition-colors whitespace-nowrap"
           >
             <Wand2 className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Auto-impianti</span>
+            <span className="hidden 2xl:inline">Auto-impianti</span>
           </button>
         )}
 

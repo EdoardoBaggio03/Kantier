@@ -491,6 +491,7 @@ export function PriceListPanel() {
                 <option value="pz">pz</option>
                 <option value="m">m</option>
                 <option value="mq">mq</option>
+                <option value="mc">mc</option>
               </select>
             </label>
 

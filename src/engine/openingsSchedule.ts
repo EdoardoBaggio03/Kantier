@@ -3,12 +3,14 @@ import type {
   KantierProject,
   Opening,
   OpeningType,
+  PhaseViewMode,
   Point2D,
   SwingDirection,
   Wall,
 } from '@/types/project';
 import { wallAngleRad } from '@/engine/geometry';
 import { findRoomAtPoint } from '@/engine/mepRouting';
+import { isElementVisibleInPhase } from '@/engine/constructionPhase';
 
 export interface OpeningScheduleEntry {
   code: string;
@@ -123,7 +125,10 @@ function formatOpeningDirection(
  * Floors are ordered from lowest elevation upward; openings within each floor are ordered
  * stably top-to-bottom (Y bands) then left-to-right (X) so codes never flicker.
  */
-export function buildOpeningsSchedule(project: KantierProject): OpeningScheduleEntry[] {
+export function buildOpeningsSchedule(
+  project: KantierProject,
+  phaseView: PhaseViewMode = 'proposed',
+): OpeningScheduleEntry[] {
   const sortedFloors = [...project.floors]
     .map((floor, originalIndex) => ({ floor, originalIndex }))
     .sort((a, b) =>
@@ -144,9 +149,17 @@ export function buildOpeningsSchedule(project: KantierProject): OpeningScheduleE
 
   for (const { floor } of sortedFloors) {
     const wallById = new Map<string, Wall>();
-    for (const w of floor.walls) wallById.set(w.id, w);
+    for (const w of floor.walls) {
+      if (isElementVisibleInPhase(w.phase, phaseView)) {
+        wallById.set(w.id, w);
+      }
+    }
 
     const sortable = floor.openings
+      .filter((op) => {
+        const wall = wallById.get(op.wallId);
+        return Boolean(wall) && isElementVisibleInPhase(op.phase, phaseView);
+      })
       .map((op) => {
         const wall = wallById.get(op.wallId);
         const center = wall ? getOpeningCenter2D(op, wall) : { x: 0, y: 0 };
@@ -247,9 +260,12 @@ export function buildOpeningsSchedule(project: KantierProject): OpeningScheduleE
 }
 
 /** Fast lookup map `openingId -> code` (e.g. `F1`, `P2`, `PF1`) for 2D labels & wall elevations. */
-export function getOpeningCodeMap(project: KantierProject): Map<string, string> {
+export function getOpeningCodeMap(
+  project: KantierProject,
+  phaseView: PhaseViewMode = 'proposed',
+): Map<string, string> {
   const map = new Map<string, string>();
-  for (const entry of buildOpeningsSchedule(project)) {
+  for (const entry of buildOpeningsSchedule(project, phaseView)) {
     map.set(entry.openingId, entry.code);
   }
   return map;

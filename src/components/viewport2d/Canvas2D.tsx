@@ -32,6 +32,11 @@ import {
 } from '@/engine/dynamicRulers';
 import { getOpeningCodeMap } from '@/engine/openingsSchedule';
 import {
+  getVisibleFloorStructure,
+  resolveOpeningEffectivePhase,
+} from '@/engine/constructionPhase';
+import { buildAutoDimensions } from '@/engine/autoDimensions';
+import {
   computeMagneticSnap,
   computePolygonAreaSqm,
   computeRoomVolumeCum,
@@ -65,6 +70,7 @@ import {
 import { classifySegmentZone } from '@/engine/autoRouting';
 import { isEditingText } from '@/services/editorActions';
 import type {
+  ConstructionPhase,
   FurnitureItem,
   MepLayerId,
   MepMaterialType,
@@ -731,6 +737,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   selected,
   scale,
   codeBadge,
+  comparativePhase = null,
   draggable = true,
   onSelect,
   onDragOffset,
@@ -741,6 +748,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   selected: boolean;
   scale: number;
   codeBadge?: string;
+  comparativePhase?: ConstructionPhase | null;
   draggable?: boolean;
   onSelect: () => void;
   onDragOffset: (nextOffset: number) => void;
@@ -775,6 +783,31 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
   if (hingeLeft && !swingIn) arcRotation = 270;
   if (!hingeLeft && swingIn) arcRotation = 90;
   if (!hingeLeft && !swingIn) arcRotation = 180;
+
+  const isDemolish = comparativePhase === 'demolish';
+  const isNew = comparativePhase === 'new';
+  const breakFill = isDemolish ? '#FEF08A' : isNew ? '#FECACA' : '#F4F3EF';
+  const breakStroke = selected
+    ? '#0284C7'
+    : isDemolish
+      ? '#A16207'
+      : isNew
+        ? '#B91C1C'
+        : '#373A36';
+  const jambStroke = selected
+    ? '#0284C7'
+    : isDemolish
+      ? '#A16207'
+      : isNew
+        ? '#DC2626'
+        : '#1E1F1D';
+  const arcStroke = selected
+    ? '#0284C7'
+    : isDemolish
+      ? '#CA8A04'
+      : isNew
+        ? '#EF4444'
+        : '#7E8078';
 
   return (
     <Group
@@ -823,20 +856,20 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
         y={-halfT - 1}
         width={opening.width}
         height={wall.thickness + 2}
-        fill="#F4F3EF"
-        stroke={selected ? '#0284C7' : '#373A36'}
-        strokeWidth={selected ? strokeW * 1.8 : strokeW * 0.8}
+        fill={breakFill}
+        stroke={breakStroke}
+        strokeWidth={selected ? strokeW * 1.8 : strokeW * (isDemolish || isNew ? 1.2 : 0.8)}
       />
 
       {/* Jamb end caps */}
       <Line
         points={[-halfW, -halfT, -halfW, halfT]}
-        stroke={selected ? '#0284C7' : '#1E1F1D'}
+        stroke={jambStroke}
         strokeWidth={strokeW * 1.4}
       />
       <Line
         points={[halfW, -halfT, halfW, halfT]}
-        stroke={selected ? '#0284C7' : '#1E1F1D'}
+        stroke={jambStroke}
         strokeWidth={strokeW * 1.4}
       />
 
@@ -845,12 +878,12 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
         <>
           <Line
             points={[-halfW, -2.5, halfW, -2.5]}
-            stroke={selected ? '#0284C7' : '#0284C7'}
+            stroke={isDemolish ? '#CA8A04' : isNew ? '#DC2626' : '#0284C7'}
             strokeWidth={strokeW * 1.2}
           />
           <Line
             points={[-halfW, 2.5, halfW, 2.5]}
-            stroke={selected ? '#0284C7' : '#0284C7'}
+            stroke={isDemolish ? '#CA8A04' : isNew ? '#DC2626' : '#0284C7'}
             strokeWidth={strokeW * 1.2}
           />
         </>
@@ -861,7 +894,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
         <>
           <Line
             points={[hingeX, hingeY, hingeX, leafTipY]}
-            stroke={selected ? '#0284C7' : '#1E1F1D'}
+            stroke={jambStroke}
             strokeWidth={strokeW * 1.6}
           />
           <Arc
@@ -871,7 +904,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
             outerRadius={opening.width}
             angle={90}
             rotation={arcRotation}
-            stroke={selected ? '#0284C7' : '#7E8078'}
+            stroke={arcStroke}
             strokeWidth={strokeW}
             dash={[4 / scale, 3 / scale]}
             listening={false}
@@ -879,7 +912,7 @@ const OpeningSymbol2D = memo(function OpeningSymbol2D({
           {opening.type === 'french_door' && (
             <Line
               points={[-halfW, 0, halfW, 0]}
-              stroke="#0284C7"
+              stroke={isDemolish ? '#CA8A04' : isNew ? '#DC2626' : '#0284C7'}
               strokeWidth={strokeW}
               listening={false}
             />
@@ -956,6 +989,8 @@ export function Canvas2D() {
   const setShowGhostFloor2D = useUiStore((s) => s.setShowGhostFloor2D);
   const showSiteNotes = useUiStore((s) => s.showSiteNotes);
   const showOpeningCodes = useUiStore((s) => s.showOpeningCodes);
+  const showAutoDimensions = useUiStore((s) => s.showAutoDimensions);
+  const phaseView = useUiStore((s) => s.phaseView);
   const focusTargetRequest = useUiStore((s) => s.focusTargetRequest);
   const checkFurnitureClashes = useUiStore((s) => s.checkFurnitureClashes);
   const highlightWallChases = useUiStore((s) => s.highlightWallChases);
@@ -972,8 +1007,20 @@ export function Canvas2D() {
   );
   const openingCodeMap = useMemo(() => {
     if (!showOpeningCodes) return null;
-    return getOpeningCodeMap(useProjectStore.getState().project);
-  }, [showOpeningCodes, floors]);
+    return getOpeningCodeMap(useProjectStore.getState().project, phaseView);
+  }, [showOpeningCodes, floors, phaseView]);
+  const {
+    walls: visibleWalls,
+    openings: visibleOpenings,
+    wallMap: visibleWallMap,
+  } = useMemo(
+    () => getVisibleFloorStructure(activeFloor, phaseView),
+    [activeFloor, phaseView],
+  );
+  const autoDimensions = useMemo(
+    () => (showAutoDimensions ? buildAutoDimensions(activeFloor, phaseView) : null),
+    [showAutoDimensions, activeFloor, phaseView],
+  );
   const ghostFloors = useMemo(
     () => floors.filter((f) => f.id !== activeFloor.id),
     [floors, activeFloor.id],
@@ -2232,15 +2279,11 @@ export function Canvas2D() {
       ? (activeFloor.floorplan.naturalHeight / activeFloor.floorplan.pixelsPerMeter) * 100
       : 0;
 
-  // Map walls by ID for fast lookup
-  const wallMap = useMemo(() => {
-    const map = new Map<string, Wall>();
-    for (const w of activeFloor.walls) map.set(w.id, w);
-    return map;
-  }, [activeFloor.walls]);
+  // Map visible walls by ID for fast lookup (respecting active Gialli/Rossi phaseView)
+  const wallMap = visibleWallMap;
 
   const selectedWall =
-    selection?.kind === 'wall' ? wallMap.get(selection.id) ?? null : null;
+    selection?.kind === 'wall' ? visibleWallMap.get(selection.id) ?? null : null;
   const selectedRoom =
     selection?.kind === 'room'
       ? activeFloor.rooms.find((r) => r.id === selection.id) ?? null
@@ -2810,7 +2853,7 @@ export function Canvas2D() {
 
         {/* Layer 4: Walls & Attached Openings */}
         <Layer visible={structureLayer.visible} opacity={structureLayer.opacity}>
-          {activeFloor.walls.map((wall) => {
+          {visibleWalls.map((wall) => {
             const isSelected = selection?.kind === 'wall' && selection.id === wall.id;
             const poly = getWallPolygon(wall);
             const flatPoly = poly.flatMap((p) => [p.x, p.y]);
@@ -2819,14 +2862,31 @@ export function Canvas2D() {
             const angle = wallAngleDeg(wall);
             const readableAngle = angle > 90 || angle < -90 ? angle + 180 : angle;
 
+            const isCompDemolish = phaseView === 'comparative' && wall.phase === 'demolish';
+            const isCompNew = phaseView === 'comparative' && wall.phase === 'new';
+            const wallFill = isCompDemolish
+              ? '#FACC15'
+              : isCompNew
+                ? '#EF4444'
+                : wall.type === 'load_bearing'
+                  ? '#373A36'
+                  : '#63665E';
+            const wallStroke = isSelected
+              ? '#0284C7'
+              : isCompDemolish
+                ? '#A16207'
+                : isCompNew
+                  ? '#991B1B'
+                  : '#1E1F1D';
+
             return (
               <Group key={wall.id}>
                 <Line
                   points={flatPoly}
                   closed
-                  fill={wall.type === 'load_bearing' ? '#373A36' : '#63665E'}
-                  stroke={isSelected ? '#0284C7' : '#1E1F1D'}
-                  strokeWidth={(isSelected ? 2.4 : 1) / camera.scale}
+                  fill={wallFill}
+                  stroke={wallStroke}
+                  strokeWidth={(isSelected ? 2.4 : isCompDemolish || isCompNew ? 1.5 : 1) / camera.scale}
                   perfectDrawEnabled={false}
                   shadowForStrokeEnabled={false}
                   onClick={(e) => {
@@ -2839,6 +2899,47 @@ export function Canvas2D() {
                     openCanvasContextMenu(e, { kind: 'wall', id: wall.id });
                   }}
                 />
+
+                {/* Diagonal / cross hatch overlay for Gialli & Rossi comparative mode */}
+                {(isCompDemolish || isCompNew) && len >= 6 && (
+                  <Shape
+                    listening={false}
+                    perfectDrawEnabled={false}
+                    shadowForStrokeEnabled={false}
+                    sceneFunc={(ctx) => {
+                      const p0 = poly[0];
+                      if (!p0) return;
+                      ctx.save();
+                      ctx.beginPath();
+                      ctx.moveTo(p0.x, p0.y);
+                      for (let i = 1; i < poly.length; i++) {
+                        ctx.lineTo(poly[i]!.x, poly[i]!.y);
+                      }
+                      ctx.closePath();
+                      ctx.clip();
+
+                      const rad = (angle * Math.PI) / 180;
+                      ctx.translate(wall.start.x, wall.start.y);
+                      ctx.rotate(rad);
+                      const halfT = wall.thickness / 2;
+                      const step = Math.max(8, Math.min(18, wall.thickness * 0.75));
+                      ctx.strokeStyle = isCompDemolish ? '#854D0E' : '#991B1B';
+                      ctx.lineWidth = Math.max(0.8 / camera.scale, 0.7);
+
+                      ctx.beginPath();
+                      for (let x = -wall.thickness; x <= len + wall.thickness; x += step) {
+                        ctx.moveTo(x - halfT, -halfT);
+                        ctx.lineTo(x + halfT, halfT);
+                        if (isCompNew) {
+                          ctx.moveTo(x + halfT, -halfT);
+                          ctx.lineTo(x - halfT, halfT);
+                        }
+                      }
+                      ctx.stroke();
+                      ctx.restore();
+                    }}
+                  />
+                )}
 
                 {/* Wall dimension callout */}
                 {annotationsLayer.visible && len >= 30 && (
@@ -2853,7 +2954,7 @@ export function Canvas2D() {
                       text={formatLength(len, unit)}
                       fontSize={Math.max(10 / camera.scale, 9)}
                       fontFamily="JetBrains Mono, Consolas, monospace"
-                      fill="#1E1F1D"
+                      fill={isCompDemolish ? '#854D0E' : isCompNew ? '#991B1B' : '#1E1F1D'}
                       align="center"
                       width={90}
                       offsetX={45}
@@ -2865,10 +2966,16 @@ export function Canvas2D() {
             );
           })}
 
-          {/* Openings attached to walls */}
-          {activeFloor.openings.map((opening) => {
+          {/* Openings attached to visible walls */}
+          {visibleOpenings.map((opening) => {
             const hostWall = wallMap.get(opening.wallId);
             if (!hostWall) return null;
+            const effPhase =
+              phaseView === 'comparative'
+                ? resolveOpeningEffectivePhase(opening, hostWall)
+                : 'existing';
+            const compPhase =
+              effPhase === 'demolish' || effPhase === 'new' ? effPhase : null;
             return (
               <OpeningSymbol2D
                 key={opening.id}
@@ -2877,6 +2984,7 @@ export function Canvas2D() {
                 selected={selection?.kind === 'opening' && selection.id === opening.id}
                 scale={camera.scale}
                 codeBadge={openingCodeMap?.get(opening.id)}
+                comparativePhase={compPhase}
                 draggable={activeTool === 'select' && !spacePressed}
                 onSelect={() => {
                   if (activeTool === 'select' && !spacePressed) {
@@ -4128,6 +4236,101 @@ export function Canvas2D() {
             </Group>
           )}
         </Layer>
+
+        {/* Layer 5b: Architectural Auto-Dimension Chains (CATENE toggle) */}
+        {showAutoDimensions && autoDimensions && autoDimensions.all.length > 0 && (
+          <Layer listening={false}>
+            <Shape
+              listening={false}
+              perfectDrawEnabled={false}
+              shadowForStrokeEnabled={false}
+              sceneFunc={(ctx) => {
+                const invSc = 1 / camera.scale;
+                const tick = 5.5 * invSc;
+                const fontPx = Math.max(9.5 * invSc, 8);
+                const extOvershoot = 6 * invSc;
+                const extGap = 10;
+
+                ctx.save();
+                ctx.font = `600 ${fontPx}px "JetBrains Mono", Consolas, monospace`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+
+                for (const seg of autoDimensions.all) {
+                  const isInterior = seg.side === 'interior';
+                  const lineColor = isInterior
+                    ? '#64748B'
+                    : seg.tier === 3
+                      ? '#1E1F1D'
+                      : '#475569';
+                  const extColor = isInterior ? '#94A3B8' : '#CBD5E1';
+
+                  // Extension lines for exterior chains
+                  if (!isInterior) {
+                    ctx.strokeStyle = extColor;
+                    ctx.lineWidth = 0.75 * invSc;
+                    ctx.beginPath();
+                    if (seg.orientation === 'horizontal') {
+                      const dir = seg.y1 < seg.ext1From.y ? -1 : 1;
+                      const startY = seg.ext1From.y + dir * extGap;
+                      const endY = seg.y1 + dir * extOvershoot;
+                      ctx.moveTo(seg.x1, startY);
+                      ctx.lineTo(seg.x1, endY);
+                      ctx.moveTo(seg.x2, startY);
+                      ctx.lineTo(seg.x2, endY);
+                    } else {
+                      const dir = seg.x1 < seg.ext1From.x ? -1 : 1;
+                      const startX = seg.ext1From.x + dir * extGap;
+                      const endX = seg.x1 + dir * extOvershoot;
+                      ctx.moveTo(startX, seg.y1);
+                      ctx.lineTo(endX, seg.y1);
+                      ctx.moveTo(startX, seg.y2);
+                      ctx.lineTo(endX, seg.y2);
+                    }
+                    ctx.stroke();
+                  }
+
+                  // Dimension line
+                  ctx.strokeStyle = lineColor;
+                  ctx.lineWidth = (seg.tier === 3 ? 1.25 : 0.95) * invSc;
+                  ctx.beginPath();
+                  ctx.moveTo(seg.x1, seg.y1);
+                  ctx.lineTo(seg.x2, seg.y2);
+                  ctx.stroke();
+
+                  // 45° architectural tick marks at both ends
+                  ctx.lineWidth = 1.45 * invSc;
+                  ctx.beginPath();
+                  ctx.moveTo(seg.x1 - tick, seg.y1 + tick);
+                  ctx.lineTo(seg.x1 + tick, seg.y1 - tick);
+                  ctx.moveTo(seg.x2 - tick, seg.y2 + tick);
+                  ctx.lineTo(seg.x2 + tick, seg.y2 - tick);
+                  ctx.stroke();
+
+                  // Dimension text (staggered outward when short < 35 cm)
+                  const mx = (seg.x1 + seg.x2) / 2;
+                  const my = (seg.y1 + seg.y2) / 2;
+                  const textOffset = (seg.staggered ? 18 : 9) * invSc;
+
+                  ctx.save();
+                  if (seg.orientation === 'horizontal') {
+                    const dy = seg.side === 'bottom' ? textOffset : -textOffset;
+                    ctx.translate(mx, my + dy);
+                  } else {
+                    const dx = seg.side === 'right' ? textOffset : -textOffset;
+                    ctx.translate(mx + dx, my);
+                    ctx.rotate(-Math.PI / 2);
+                  }
+                  ctx.fillStyle = isInterior ? '#475569' : '#1E1F1D';
+                  ctx.fillText(seg.label, 0, 0);
+                  ctx.restore();
+                }
+
+                ctx.restore();
+              }}
+            />
+          </Layer>
+        )}
 
         {/* Layer 6: Zero-Rerender 60 FPS Dynamic Distance Rulers during 2D Furniture Drag */}
         <Layer ref={dynamicRulersLayerRef} listening={false}>

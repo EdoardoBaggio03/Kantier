@@ -16,6 +16,7 @@ import { PriceListPanel } from '@/components/modules/PriceListPanel';
 import { WallElevationModal } from '@/components/modules/WallElevationModal';
 import { VariantCompareModal } from '@/components/modules/VariantCompareModal';
 import { CompanyProfileModal } from '@/components/modules/CompanyProfileModal';
+import { ExportDrawingsModal } from '@/components/modules/ExportDrawingsModal';
 import {
   hasSavedV2Project,
   loadDefaultHouseProject,
@@ -152,6 +153,11 @@ export function App() {
         if (ui.contextMenu) {
           e.preventDefault();
           ui.closeContextMenu();
+          return;
+        }
+        if (ui.exportDrawingsModalOpen) {
+          e.preventDefault();
+          ui.setExportDrawingsModalOpen(false);
           return;
         }
         if (ui.shortcutsModalOpen) {
@@ -395,6 +401,7 @@ export function App() {
       <WallElevationModal />
       <VariantCompareModal />
       <CompanyProfileModal />
+      <ExportDrawingsModal />
       <UpdateBanner />
     </div>
   );

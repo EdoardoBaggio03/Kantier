@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { FurnitureItem, MepNode, Point2D, Wall } from '@/types/project';
+import type { FurnitureItem, MepNode, PhaseViewMode, Point2D, Wall } from '@/types/project';
 import type { ProjectConfigSummary } from '@/services/configStore';
 import { getSavedActiveConfigId } from '@/services/configStore';
 import type {
@@ -85,8 +85,11 @@ export interface UiStore {
   resetViewCounter: number;
   showGhostFloor2D: boolean;
   showDynamicRulers: boolean;
+  showAutoDimensions: boolean;
   showSiteNotes: boolean;
   showOpeningCodes: boolean;
+  phaseView: PhaseViewMode;
+  exportDrawingsModalOpen: boolean;
   focusTargetRequest: { floorId?: string; target: SelectionTarget; seq: number } | null;
   wallElevationTarget: { floorId: string; wallId: string; side?: 'A' | 'B' } | null;
   bomSubTab: BomSubTab;
@@ -175,10 +178,14 @@ export interface UiStore {
   setShowGhostFloor2D: (show: boolean) => void;
   setShowDynamicRulers: (show: boolean) => void;
   toggleDynamicRulers: () => void;
+  setShowAutoDimensions: (show: boolean) => void;
+  toggleAutoDimensions: () => void;
   setShowSiteNotes: (show: boolean) => void;
   toggleSiteNotes: () => void;
   setShowOpeningCodes: (show: boolean) => void;
   toggleOpeningCodes: () => void;
+  setPhaseView: (mode: PhaseViewMode) => void;
+  setExportDrawingsModalOpen: (open: boolean) => void;
   requestFocusTarget: (target: SelectionTarget, floorId?: string) => void;
   openWallElevation: (floorId: string, wallId: string, side?: 'A' | 'B') => void;
   closeWallElevation: () => void;
@@ -239,6 +246,7 @@ let notifyTimer: number | null = null;
 
 const RENDER_QUALITY_STORAGE_KEY = 'kantier.renderQuality3d';
 const DYNAMIC_RULERS_STORAGE_KEY = 'kantier.showDynamicRulers';
+const AUTO_DIMENSIONS_STORAGE_KEY = 'kantier.showAutoDimensions';
 const SITE_NOTES_STORAGE_KEY = 'kantier.showSiteNotes';
 const OPENING_CODES_STORAGE_KEY = 'kantier.showOpeningCodes';
 
@@ -333,8 +341,11 @@ export const useUiStore = create<UiStore>((set) => ({
   resetViewCounter: 0,
   showGhostFloor2D: false,
   showDynamicRulers: readSavedBool(DYNAMIC_RULERS_STORAGE_KEY, true),
+  showAutoDimensions: readSavedBool(AUTO_DIMENSIONS_STORAGE_KEY, false),
   showSiteNotes: readSavedBool(SITE_NOTES_STORAGE_KEY, true),
   showOpeningCodes: readSavedBool(OPENING_CODES_STORAGE_KEY, false),
+  phaseView: 'proposed',
+  exportDrawingsModalOpen: false,
   focusTargetRequest: null,
   wallElevationTarget: null,
   bomSubTab: 'bom',
@@ -459,6 +470,23 @@ export const useUiStore = create<UiStore>((set) => ({
       persistBool(DYNAMIC_RULERS_STORAGE_KEY, next);
       return { showDynamicRulers: next };
     }),
+  setShowAutoDimensions: (showAutoDimensions) => {
+    persistBool(AUTO_DIMENSIONS_STORAGE_KEY, showAutoDimensions);
+    set({ showAutoDimensions });
+  },
+  toggleAutoDimensions: () =>
+    set((state) => {
+      const next = !state.showAutoDimensions;
+      persistBool(AUTO_DIMENSIONS_STORAGE_KEY, next);
+      return { showAutoDimensions: next };
+    }),
+  setPhaseView: (phaseView) =>
+    set((state) => ({
+      phaseView,
+      invalidate3DCounter: state.invalidate3DCounter + 1,
+    })),
+  setExportDrawingsModalOpen: (exportDrawingsModalOpen) =>
+    set({ exportDrawingsModalOpen }),
   setShowSiteNotes: (showSiteNotes) => {
     persistBool(SITE_NOTES_STORAGE_KEY, showSiteNotes);
     set({ showSiteNotes });

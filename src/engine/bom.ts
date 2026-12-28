@@ -27,9 +27,16 @@ import {
   VALID_VAT_RATES,
 } from '@/engine/pricing';
 
-export type BomCategory = 'structure' | 'electrical' | 'plumbing' | 'heating' | 'gas';
+export type BomCategory =
+  | 'demolition'
+  | 'structure'
+  | 'electrical'
+  | 'plumbing'
+  | 'heating'
+  | 'gas';
 
 export const BOM_CATEGORY_ORDER: BomCategory[] = [
+  'demolition',
   'structure',
   'electrical',
   'plumbing',
@@ -38,11 +45,21 @@ export const BOM_CATEGORY_ORDER: BomCategory[] = [
 ];
 
 export const BOM_CATEGORY_LABELS: Record<BomCategory, string> = {
+  demolition: 'Demolizioni e Smaltimenti',
   structure: 'Struttura e Finiture',
   electrical: 'Impianto Elettrico e Dati',
   plumbing: 'Impianto Idraulico e Scarichi',
   heating: 'Impianto Termico / Riscaldamento',
   gas: 'Impianto Gas',
+};
+
+export const BOM_CATEGORY_COLORS: Record<BomCategory, string> = {
+  demolition: '#CA8A04',
+  structure: '#373A36',
+  electrical: '#EA580C',
+  plumbing: '#0284C7',
+  heating: '#DC2626',
+  gas: '#D97706',
 };
 
 export type { VatRate };
@@ -253,24 +270,55 @@ export function computeBom(
 
   const items: BomLineItem[] = [];
 
-  // 1. STRUCTURE: Load-bearing & Partition walls (gross & net deducting openings) + Room Floors
+  // 1. STRUCTURE & DEMOLITIONS: Load-bearing & Partition walls (gross & net deducting openings) + Room Floors
   let lbGrossSqm = 0;
   let lbNetSqm = 0;
   let partGrossSqm = 0;
   let partNetSqm = 0;
+  let demTramSqm = 0;
+  let demMurSqm = 0;
+  let demRubbleMc = 0;
+  let demOpeningsCount = 0;
   let usefulFloorAreaSqm = 0;
   let totalRoomPerimeterM = 0;
 
   for (const fl of floors) {
-    const openingAreaByWall = new Map<string, number>();
+    const wallById = new Map<string, (typeof fl.walls)[number]>();
+    for (const w of fl.walls) wallById.set(w.id, w);
+
+    const activeOpeningAreaByWall = new Map<string, number>();
+    const allOpeningAreaByWall = new Map<string, number>();
     for (const op of fl.openings) {
       const area = (op.width / 100) * (op.height / 100);
-      openingAreaByWall.set(op.wallId, (openingAreaByWall.get(op.wallId) ?? 0) + area);
+      allOpeningAreaByWall.set(op.wallId, (allOpeningAreaByWall.get(op.wallId) ?? 0) + area);
+      if (op.phase !== 'demolish') {
+        activeOpeningAreaByWall.set(
+          op.wallId,
+          (activeOpeningAreaByWall.get(op.wallId) ?? 0) + area,
+        );
+      } else {
+        const host = wallById.get(op.wallId);
+        if (!host || host.phase !== 'demolish') {
+          demOpeningsCount += 1;
+        }
+      }
     }
 
     for (const wall of fl.walls) {
       const gross = (wallLength(wall) / 100) * (wall.height / 100);
-      const openingsArea = openingAreaByWall.get(wall.id) ?? 0;
+      if (wall.phase === 'demolish') {
+        const openingsArea = allOpeningAreaByWall.get(wall.id) ?? 0;
+        const net = Math.max(0, gross - openingsArea);
+        if (wall.thickness <= 15) {
+          demTramSqm += net;
+        } else {
+          demMurSqm += net;
+        }
+        demRubbleMc += net * (wall.thickness / 100);
+        continue;
+      }
+
+      const openingsArea = activeOpeningAreaByWall.get(wall.id) ?? 0;
       const net = Math.max(0, gross - openingsArea);
       if (wall.type === 'load_bearing') {
         lbGrossSqm += gross;
@@ -285,6 +333,71 @@ export function computeBom(
       usefulFloorAreaSqm += computePolygonAreaSqm(room.points);
       totalRoomPerimeterM += computePolygonPerimeterM(room.points);
     }
+  }
+
+  // 1a. DEMOLITIONS & DISPOSAL (emitted ONLY when quantities > 0)
+  if (demTramSqm > 0.01) {
+    const price = resolveItemPrice('DEM_TRAM', 'demolition', 'mq');
+    items.push(
+      makeLine(
+        'bom_dem_tram',
+        'demolition',
+        'DEM_TRAM',
+        price.label ?? 'Demolizione tramezzi (spessore ≤ 15 cm)',
+        'mq',
+        demTramSqm,
+        price,
+        'Superficie netta detratta di eventuali fori',
+      ),
+    );
+  }
+
+  if (demMurSqm > 0.01) {
+    const price = resolveItemPrice('DEM_MUR', 'demolition', 'mq');
+    items.push(
+      makeLine(
+        'bom_dem_mur',
+        'demolition',
+        'DEM_MUR',
+        price.label ?? 'Demolizione muratura portante / spessa (> 15 cm)',
+        'mq',
+        demMurSqm,
+        price,
+        'Superficie netta detratta di eventuali fori',
+      ),
+    );
+  }
+
+  if (demOpeningsCount > 0) {
+    const price = resolveItemPrice('DEM_INF', 'demolition', 'pz');
+    items.push(
+      makeLine(
+        'bom_dem_inf',
+        'demolition',
+        'DEM_INF',
+        price.label ?? 'Rimozione infissi esistenti (porte / finestre)',
+        'pz',
+        demOpeningsCount,
+        price,
+        'Aperture marcate da demolire su murature esistenti',
+      ),
+    );
+  }
+
+  if (demRubbleMc > 0.005) {
+    const price = resolveItemPrice('DEM_SMALT', 'demolition', 'mc');
+    items.push(
+      makeLine(
+        'bom_dem_smalt',
+        'demolition',
+        'DEM_SMALT',
+        price.label ?? 'Trasporto e smaltimento macerie a discarica autorizzata',
+        'mc',
+        demRubbleMc,
+        price,
+        `Volume stimato da ${(demTramSqm + demMurSqm).toFixed(2)} mq di muratura demolita`,
+      ),
+    );
   }
 
   if (lbNetSqm > 0.01) {
